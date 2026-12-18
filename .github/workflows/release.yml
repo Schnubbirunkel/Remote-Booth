@@ -92,12 +92,14 @@ jobs:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           publish_branch: gh-pages
           publish_dir: ./dist
-      # jsDelivr caches gh-pages for up to 12 h – refresh the store files right away
+      # jsDelivr caches gh-pages for up to 12 h – purge every store file (index, metadata archive, compose files)
+      # so ZimaOS sees the new version and the new image tag right away
       - name: Refresh CDN cache
         if: github.event_name != 'pull_request'
         run: |
-          for f in store.json index.json store.de_DE.json index.de_DE.json; do
-            curl -fsS "https://purge.jsdelivr.net/gh/${{ github.repository }}@gh-pages/$f" >/dev/null || true
+          cd dist
+          find . -type f ! -name '.nojekyll' | sed 's#^\./##' | while read -r f; do
+            curl -fsS "https://purge.jsdelivr.net/gh/${{ github.repository }}@gh-pages/$f" >/dev/null && echo "purged $f" || echo "purge failed: $f"
           done
 
   release:
