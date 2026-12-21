@@ -999,7 +999,7 @@ async function api(req, res, url) {
         if (b.edl.version === 2) Object.assign(s.edl, {
           version: 2, laneOrder: Array.isArray(b.edl.laneOrder) ? b.edl.laneOrder : [], clips: Array.isArray(b.edl.clips) ? b.edl.clips : [],
           groups: b.edl.groups || {}, knownSources: Array.isArray(b.edl.knownSources) ? b.edl.knownSources : [],
-          ...(Array.isArray(b.edl.video?.cuts) ? { video: { cuts: b.edl.video.cuts } } : {}), // Perspektivwechsel
+          ...(Array.isArray(b.edl.video?.cuts) ? { video: { cuts: b.edl.video.cuts, inserts: Array.isArray(b.edl.video.inserts) ? b.edl.video.inserts : [] } } : {}), // Perspektivwechsel, eigene Bilder
         });
       }
       if (b.edl || typeof b.name === 'string') { s.rev = (s.rev || 0) + 1; s.revBy = by; s.revAt = Date.now(); }
@@ -1060,6 +1060,7 @@ async function api(req, res, url) {
     if (!p[2] && m === 'DELETE') { jobs.get(s.id + ':transcribe')?.abort.abort(); store.deleteSession(s.id); return send(res, 200, { ok: true }); }
 
     if (p[2] === 'videos' && p[3]) return video.admin(req, res, url, s, p);
+    if (p[2] === 'media') return video.media(req, res, url, s, p);
     if (p[2] === 'render') return video.render(req, res, url, s, p);
 
     if (p[2] === 'tracks' && p[3]) {

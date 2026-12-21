@@ -2,11 +2,12 @@
 // Der Ton-Schnitt weiß davon nichts: Das Bild wird immer aus den Ton-Clips abgeleitet (siehe video-core.js).
 import { $, $$, esc, api, toast, fmtTime, fmtBytes, modal, confirmDialog, icon } from './common.js';
 import { t as tr_ } from './i18n.js';
-import { buildCams, talkRange, camTime, anchorAt, buildShots, shotAt, camsFor, compose } from './video-core.js';
+import { buildCams, talkRanges, inTalk, anchorAt, insertAnchors, resolveInserts, buildShots, shotAt, sceneAt, compose } from './video-core.js';
 
 const FPS = 30;
 const RATE = { std: 6e6, high: 12e6 }; // bei 1080p
-const AUTO = '#8b93a7', GRID = '#4cc9f0';
+const AUTO = '#8b93a7', GRID = '#4cc9f0', INSERT = '#ffb547';
+const IMAGES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'image/avif'];
 const newId = () => 'v' + Math.random().toString(36).slice(2, 10);
 
 export function setupVideo(ed) {
@@ -22,7 +23,7 @@ export function setupVideo(ed) {
       <div class="vid-views" id="vidViews"></div>
       <div class="muted vid-note" id="vidNote"></div>
       <div class="grow"></div>
-      <div class="row"><button class="btn sm primary" id="vidExport">${icon.download}<span>Video exportieren</span></button></div>
+      <div class="row wrap" style="gap:8px"><label class="btn sm" id="vidAdd"><input type="file" hidden accept="video/*,${IMAGES.join(',')}">${icon.plus}<span>Bild oder Video einfügen</span></label><button class="btn sm primary" id="vidExport">${icon.download}<span>Video exportieren</span></button></div>
     </div>`;
   const strip = document.createElement('div');
   strip.className = 'camrow hidden'; strip.id = 'camRow';
@@ -31,8 +32,8 @@ export function setupVideo(ed) {
   $('#ovrow').after(strip);
   const cv = $('#vidCv'), g = cv.getContext('2d', { alpha: false }), sc = $('#camCv');
 
-  let open = false, dirty = true, cams = [], shots = [], segs = [], talk = [0, 0], uiKey = '';
-  const players = new Map(); // Video-ID → { el, failed }
+  let open = false, dirty = true, cams = [], shots = [], segs = [], talk = [], inserts = [], uiKey = '';
+  const players = new Map(); // Datei → { el, failed, image }
   const pref = v => { try { if (v === undefined) return localStorage.getItem('rb_video'); localStorage.setItem('rb_video', v); } catch { /* privat */ } return null; };
   const videos = () => ed.session.videos || [];
 
@@ -40,9 +41,11 @@ export function setupVideo(ed) {
   function refresh() {
     dirty = false;
     cams = buildCams(ed.edl, ed.session);
-    talk = talkRange(cams);
+    talk = talkRanges(cams);
+    inserts = resolveInserts(ed.edl, ed.session.media);
     ({ segs, shots } = buildShots(ed.edl, cams, ed.sources, ed.total()));
-    for (const [id, p] of players) if (!cams.some(c => c.videos.some(v => v.id === id))) { p.el.removeAttribute('src'); p.el.load(); players.delete(id); }
+    const keep = new Set([...cams.flatMap(c => c.videos.map(v => v.id)), ...inserts.map(i => 'm' + i.m.id)]);
+    for (const [key, p] of players) if (!keep.has(key)) { p.el.removeAttribute('src'); p.el.load?.(); players.delete(key); }
     renderViews();
   }
   const names = view => (view === 'auto' ? tr_('Automatik') : view === 'grid' ? tr_('Alle') : cams.find(c => c.key === view)?.name || '');
@@ -95,23 +98,31 @@ export function setupVideo(ed) {
   const removeSeg = s => edit(() => { ed.edl.video.cuts = cuts().filter(c => c !== s.cut); });
 
   // ---------- Vorschau ----------
-  function player(v) {
-    let p = players.get(v.id);
+  function player(f) {
+    let p = players.get(f.key);
+    if (!p && f.image) {
+      const el = new Image();
+      p = { el, failed: false, image: true };
+      el.onload = () => { if (!ed.playing) tick(); };
+      el.onerror = () => { p.failed = true; };
+      el.src = `/api/sessions/${sid}/${f.path}`;
+      players.set(f.key, p);
+    }
     if (!p) {
       const el = document.createElement('video');
       el.muted = true; el.playsInline = true; el.preload = 'auto';
       p = { el, failed: false };
       el.onseeked = el.onloadeddata = () => { if (!ed.playing) tick(); };
       el.onerror = () => { if (el.getAttribute('src') && !p.failed) { p.failed = true; toast(tr_('Dieser Browser kann das Video nicht abspielen.'), { error: true }); tick(); } };
-      el.src = `/api/sessions/${sid}/videos/${v.id}/file`;
-      players.set(v.id, p);
+      el.src = `/api/sessions/${sid}/${f.path}`;
+      players.set(f.key, p);
     }
     return p;
   }
-  const visible = t => (!cams.length || t < talk[0] - 0.01 || t > talk[1] ? [] : camsFor(shotAt(shots, t)?.view, cams));
+  const scene = t => sceneAt({ cams, shots, talk, inserts }, t);
   function follow(p, target, playing) {
     const el = p.el;
-    if (p.failed) return;
+    if (p.failed || p.image) return;
     if (!playing) {
       if (!el.paused) el.pause();
       if (!el.seeking && Math.abs(el.currentTime - target) > 0.015) el.currentTime = target;
@@ -125,17 +136,17 @@ export function setupVideo(ed) {
   function tick() {
     if (!open) return;
     if (dirty) refresh();
-    const t = ed.playhead, now = visible(t);
+    const t = ed.playhead, now = scene(t);
     const used = new Set();
     // Kameras, die gleich ins Bild kommen, laufen schon mit – so ist der Wechsel ohne Ruckler
-    const run = ed.playing ? [...new Set([...now, ...visible(t + 1.2)])] : now;
-    for (const cam of run) {
-      const x = camTime(cam, t);
-      if (!x) continue;
-      used.add(x.v.id);
-      follow(player(x.v), x.t, ed.playing);
+    for (const s of now) if (s.file) { used.add(s.file.key); follow(player(s.file), s.t, ed.playing); }
+    if (ed.playing) for (const s of scene(t + 1.2)) {
+      if (!s.file || used.has(s.file.key)) continue;
+      const cont = s.t - 1.2; // läuft die Datei schon vor ihrem Auftritt, dann mitlaufen lassen, sonst am Anfang bereitstellen
+      used.add(s.file.key);
+      follow(player(s.file), Math.max(0, cont), cont > 0);
     }
-    for (const [id, p] of players) if (!used.has(id) && !p.el.paused) p.el.pause();
+    for (const [key, p] of players) if (!used.has(key) && !p.image && !p.el.paused) p.el.pause();
     paint(t, now);
     const seg = segAt(t), shot = shotAt(shots, t), r = range();
     const key = [seg?.view, shot?.view, r ? 1 : 0].join('|');
@@ -149,9 +160,13 @@ export function setupVideo(ed) {
   function paint(t, now) {
     const h = Math.max(90, cv.clientHeight), H = Math.min(1080, Math.round(h * Math.min(2, devicePixelRatio || 1) / 2) * 2), W = Math.round(H * 16 / 18) * 2;
     let waiting = false;
-    const frames = now.map(cam => {
-      const x = camTime(cam, t), p = x && player(x.v);
+    const frames = now.map(({ cam, file }) => {
+      const p = file && player(file);
       if (!p || p.failed) return { cam, frame: null };
+      if (p.image) {
+        if (!p.el.naturalWidth) { waiting = true; return { cam, frame: null }; }
+        return { cam, frame: { w: p.el.naturalWidth, h: p.el.naturalHeight, draw: (c, ...a) => c.drawImage(p.el, ...a) } };
+      }
       if (p.el.readyState < 2) { waiting = true; return { cam, frame: null }; }
       return { cam, frame: { w: p.el.videoWidth, h: p.el.videoHeight, draw: (c, ...a) => c.drawImage(p.el, ...a) } };
     });
@@ -184,18 +199,153 @@ export function setupVideo(ed) {
         c.fillStyle = s.auto ? '#b9c0d0' : '#fff'; c.fillText(names(s.view), Math.max(xa, 0) + 7, h / 2 + 0.5); c.restore();
       }
     }
+    for (const s of inserts) {
+      const a = X(s.a), b = X(s.b);
+      if (b < 0 || a > w) continue;
+      const xa = Math.max(-4, a), xb = Math.min(w + 4, b);
+      c.fillStyle = '#0b0e15'; c.fillRect(xa, 0, xb - xa, h);
+      c.fillStyle = INSERT; c.globalAlpha = 0.75; c.beginPath(); c.roundRect(xa, 3, Math.max(2, xb - xa), h - 6, 5); c.fill(); c.globalAlpha = 1;
+      if (xb - xa > 40) { c.save(); c.beginPath(); c.rect(xa, 0, xb - xa - 6, h); c.clip(); c.fillStyle = '#1d1503'; c.fillText(s.m.name, Math.max(xa, 0) + 8, h / 2 + 0.5); c.restore(); }
+    }
     c.fillStyle = '#fff';
     for (const s of segs) if (s.cut) { const x = X(s.a); if (x > -3 && x < w + 3) c.fillRect(Math.round(x) - 1, 1, 2.5, h - 2); }
     c.fillRect(Math.round(X(dragLine ?? ed.playhead)), 0, 1.5, h);
   }
   const timeAt = e => Math.max(0, Math.min(ed.total(), (e.clientX - sc.getBoundingClientRect().left + ed.scrollLeft) / ed.pps));
   const edgeAt = t => segs.filter(s => s.cut).map(s => ({ s, d: Math.abs(s.a - t) * ed.pps })).sort((a, b) => a.d - b.d).find(x => x.d < 7)?.s;
-  sc.onpointermove = e => { if (dragLine == null) sc.style.cursor = edgeAt(timeAt(e)) ? 'ew-resize' : 'pointer'; };
+  // Eigenes Bild/Video unter dem Zeiger: Kante oder Fläche
+  function insertHit(t) {
+    const s = inserts.findLast(i => t > i.a - 5 / ed.pps && t < i.b + 5 / ed.pps);
+    if (!s) return null;
+    const px = Math.min(7, (s.b - s.a) * ed.pps / 4);
+    return { s, part: s.ins.sound ? 'locked' : (t - s.a) * ed.pps < px ? 'a' : (s.b - t) * ed.pps < px ? 'b' : 'move' };
+  }
+  function insertDown(e, { s, part }) {
+    const t0 = timeAt(e), x0 = e.clientX;
+    let moved = false, a = s.a, b = s.b;
+    const move = m => {
+      if (!moved && Math.abs(m.clientX - x0) < 4) return;
+      moved = true;
+      if (part === 'locked') return;
+      const t = timeAt(m), total = ed.total();
+      if (part === 'a') a = Math.max(0, Math.min(t, s.b - 0.2));
+      else if (part === 'b') b = Math.min(total, Math.max(t, s.a + 0.2));
+      else { const d = Math.max(-s.a, Math.min(total - s.b, t - t0)); a = s.a + d; b = s.b + d; }
+      dragLine = part === 'b' ? b : a;
+      drawStrip();
+    };
+    const end = m => {
+      sc.removeEventListener('pointermove', move); sc.removeEventListener('pointerup', end); sc.removeEventListener('pointercancel', end);
+      dragLine = null;
+      if (m.type === 'pointerup') {
+        if (!moved) insertMenu(m.clientX, m.clientY, s);
+        else if (part === 'locked') toast(tr_('Dieses Video hängt an seiner Tonspur. Verschiebe oder kürze es dort.'));
+        else { const k = insertAnchors(ed.edl, a, b); if (k) edit(() => Object.assign(s.ins, k)); }
+      }
+      drawStrip();
+    };
+    sc.addEventListener('pointermove', move); sc.addEventListener('pointerup', end); sc.addEventListener('pointercancel', end);
+  }
+  function insertMenu(x, y, s) {
+    ed.contextMenu(x, y, [
+      { title: `${s.m.name} · ${fmtTime(s.a, true)} – ${fmtTime(s.b, true)}` },
+      { label: 'Hierher springen', icon: icon.play, action: () => ed.seek(s.a) },
+      ...(s.m.hasAudio && !s.ins.sound ? [{ label: 'Ton des Videos dazunehmen', icon: icon.wave, action: () => withSound(s.ins, s.m, s.a) }] : []),
+      '-',
+      { label: s.ins.sound ? 'Bild entfernen (Ton bleibt)' : 'Entfernen', icon: icon.trash, danger: true, action: () => edit(() => { ed.edl.video.inserts = ed.edl.video.inserts.filter(i => i !== s.ins); }) },
+    ]);
+  }
+
+  // ---------- Eigenes Bild oder Video einfügen ----------
+  // Wohin? Auswahl, sonst die Lücke im Gespräch an der Abspielposition (dort läuft meist Musik), sonst ab der Abspielposition
+  function target(t, len) {
+    const r = range();
+    if (r) return r;
+    if (!inTalk(talk, t)) {
+      let a = 0, b = ed.total();
+      for (const [x, y] of talk) { if (y < t) a = Math.max(a, y); if (x > t) b = Math.min(b, x); }
+      const music = ed.edl.clips.filter(c => ed.edl.tracks[c.lane]?.kind === 'extra' && c.start <= t + 0.01 && c.start + c.len > t).sort((p, q) => q.len - p.len)[0];
+      if (music) return [Math.max(a, music.start), Math.min(b, music.start + music.len)];
+      return [t, Math.min(b, t + len)];
+    }
+    return [t, Math.min(ed.total(), t + len)];
+  }
+  // Kann dieser Browser die Datei zeigen? → { kind, width, height, duration }
+  function inspect(file) {
+    const image = file.type.startsWith('image/'), url = URL.createObjectURL(file);
+    return new Promise((resolve, reject) => {
+      const el = image ? new Image() : document.createElement('video');
+      const no = () => reject(new Error(tr_('Dieses Format kann der Browser nicht zeigen. Am sichersten sind MP4 (H.264), WebM, JPG und PNG.')));
+      if (image && !IMAGES.includes(file.type)) return no();
+      setTimeout(no, 15000);
+      el.onerror = no;
+      if (image) el.onload = () => resolve({ kind: 'image', width: el.naturalWidth, height: el.naturalHeight, duration: 0 });
+      else { el.muted = true; el.preload = 'auto'; el.onloadeddata = () => (el.videoWidth && Number.isFinite(el.duration) ? resolve({ kind: 'video', width: el.videoWidth, height: el.videoHeight, duration: el.duration }) : no()); }
+      el.src = url;
+    }).finally(() => URL.revokeObjectURL(url));
+  }
+  let adding = false;
+  async function insertFile(file, at = null) {
+    if (!file || adding) return;
+    adding = true;
+    const label = $('#vidAdd span');
+    let id = null;
+    try {
+      const info = await inspect(file);
+      ({ id } = await api(`/api/sessions/${sid}/media`, { method: 'POST', body: { name: file.name, size: file.size, type: file.type } }));
+      const PART = 6 * 1024 * 1024;
+      for (let o = 0, seq = 0; o < file.size; o += PART, seq++) {
+        label.textContent = tr_(`Lädt hoch … ${Math.floor(o / file.size * 100)} %`);
+        for (let n = 0; ; n++) {
+          try { await api(`/api/sessions/${sid}/media/${id}/chunk?seq=${seq}`, { method: 'POST', body: file.slice(o, o + PART) }); break; }
+          catch (e) { if ((e.status && e.status < 500) || e.status === 507 || n >= 5) throw e; await new Promise(r => setTimeout(r, 1000 * 2 ** n)); }
+        }
+      }
+      const m = await api(`/api/sessions/${sid}/media/${id}/end`, { method: 'POST', body: info });
+      id = null;
+      ed.session.media = [...(ed.session.media || []), m];
+      if (dirty) refresh();
+      const t = at ?? ed.playhead, music = !inTalk(talk, t) && !range() && ed.edl.clips.some(c => ed.edl.tracks[c.lane]?.kind === 'extra' && c.start <= t + 0.01 && c.start + c.len > t);
+      const [a, b] = target(t, m.kind === 'image' ? 5 : m.duration);
+      const ins = { id: newId(), media: m.id, ...insertAnchors(ed.edl, a, b) };
+      if (!ins.from) return;
+      const put = () => edit(() => { (ed.edl.video.inserts = ed.edl.video.inserts || []).push(ins); });
+      cuts(); // legt edl.video an
+      put();
+      // Über Musik zählt nur das Bild. Sonst fragen, ob der Ton des Videos mitkommen soll.
+      if (m.hasAudio && !music && await confirmDialog('Soll auch der Ton des Videos zu hören sein?', { ok: 'Mit Ton', cancel: 'Nur Bild' })) await withSound(ins, m, a);
+    } catch (e) {
+      if (id) api(`/api/sessions/${sid}/media/${id}`, { method: 'DELETE' }).catch(() => {});
+      toast(e.message, { error: true, ms: 9000 });
+    } finally { adding = false; label.textContent = tr_('Bild oder Video einfügen'); }
+  }
+  // Ton des Videos als eigene Spur anlegen, das Bild hängt danach an diesen Clips
+  async function withSound(ins, m, a) {
+    try {
+      const t = await api(`/api/sessions/${sid}/media/${m.id}/sound`, { method: 'POST', body: { clientId: ed.clientId } });
+      await ed.addSourceClip(t, null, a);
+      const cur = (ed.edl.video?.inserts || []).find(i => i.id === ins.id);
+      if (!cur) return;
+      cur.sound = t.id; delete cur.from; delete cur.to;
+      refresh(); ed.touch(); ed.redraw();
+    } catch (e) { toast(e.message, { error: true, ms: 9000 }); }
+  }
+  $('#vidAdd input').onchange = e => { insertFile(e.target.files[0]); e.target.value = ''; };
+  for (const el of [row, strip]) {
+    const drop = on => e => { if (![...e.dataTransfer.types].includes('Files')) return; e.preventDefault(); e.stopPropagation(); el.classList.toggle('dropping', on); };
+    el.addEventListener('dragover', drop(true));
+    el.addEventListener('dragleave', drop(false));
+    el.addEventListener('drop', e => { drop(false)(e); if (e.dataTransfer.files[0]) insertFile(e.dataTransfer.files[0], el === strip ? timeAt(e) : null); });
+  }
+
+  sc.onpointermove = e => { const hit = dragLine == null && insertHit(timeAt(e)); if (hit) sc.style.cursor = hit.part === 'move' ? 'grab' : hit.part === 'locked' ? 'pointer' : 'ew-resize'; else if (dragLine == null) sc.style.cursor = edgeAt(timeAt(e)) ? 'ew-resize' : 'pointer'; };
   sc.onpointerdown = e => {
     if (e.button !== 0) return;
     const t0 = timeAt(e), edge = edgeAt(t0), x0 = e.clientX;
     let moved = false;
     sc.setPointerCapture(e.pointerId);
+    const hit = insertHit(t0);
+    if (hit) return insertDown(e, hit);
     const move = m => { if (edge && (moved || Math.abs(m.clientX - x0) > 3)) { moved = true; dragLine = timeAt(m); drawStrip(); } };
     const end = m => {
       sc.removeEventListener('pointermove', move); sc.removeEventListener('pointerup', end); sc.removeEventListener('pointercancel', end);
@@ -238,7 +388,7 @@ export function setupVideo(ed) {
       </div>
       <div class="muted" data-size></div>
       <div class="hint">Dein Rechner rendert das Bild, der Server ergänzt den Ton mit den Einstellungen aus „Exportieren“. Lass diesen Tab so lange offen, weiterschneiden kannst du trotzdem.</div>
-      <div class="col hidden" data-prog style="gap:6px"><div class="row"><span data-step class="grow muted"></span><span data-pct class="mono"></span></div><div class="progress"><i></i></div></div>
+      <div class="col hidden" data-prog style="gap:6px"><div class="row"><span data-step class="grow muted"></span><span data-pct class="mono"></span></div><div class="progress"><i></i></div><div class="muted" data-speed style="font-size:12.5px"></div></div>
       <div class="row" style="justify-content:flex-end;gap:8px"><button class="btn danger hidden" data-cancel>Abbrechen</button><button class="btn" data-x>Schließen</button><button class="btn primary" data-go>${icon.download}Export starten</button></div>
     </div>`);
     const read = () => ({ height: +$('[data-k=height]', m).value, q: $('[data-k=q]', m).value });
@@ -259,7 +409,8 @@ export function setupVideo(ed) {
     try {
       const edl = JSON.parse(JSON.stringify(ed.edl)); // Stand von jetzt, spätere Schnitte ändern diesen Export nicht mehr
       const plan = { cams: buildCams(edl, ed.session), total, fps: FPS, height: opt.height, width: Math.round(opt.height * 16 / 9 / 2) * 2, bitrate: rate(opt), title: ed.session.name };
-      plan.talk = talkRange(plan.cams);
+      plan.talk = talkRanges(plan.cams);
+      plan.inserts = resolveInserts(edl, ed.session.media);
       plan.shots = buildShots(edl, plan.cams, ed.sources, total).shots.map(({ a, b, view }) => ({ a, b, view }));
       const { id } = await api(`/api/sessions/${sid}/render`, { method: 'POST', body: { edl } });
       j.id = id;
@@ -270,12 +421,12 @@ export function setupVideo(ed) {
         w.onerror = e => reject(new Error(e.message || 'Worker'));
         w.onmessage = ({ data: d }) => {
           if (d.type === 'start') { j.at = performance.now(); j.step = d.hw ? 'Bild wird gerendert (Hardware)' : 'Bild wird gerendert (Prozessor)'; }
-          else if (d.type === 'progress') j.p = d.p;
+          else if (d.type === 'progress') Object.assign(j, { p: Math.min(1, d.p), speed: d.p * total * 1000 / (performance.now() - j.at), uploading: d.uploading });
           else if (d.type === 'done') resolve();
           else if (d.type === 'error') reject(new Error(d.message));
           showJob();
         };
-        w.postMessage({ ...plan, videoUrl: `/api/sessions/${sid}/videos/*/file`, uploadUrl: `/api/sessions/${sid}/render/${id}` });
+        w.postMessage({ ...plan, base: `/api/sessions/${sid}/`, uploadUrl: `/api/sessions/${sid}/render/${id}` });
       });
       j.worker.terminate(); j.worker = null;
       j.p = 1; j.step = 'Ton wird gemischt'; showJob();
@@ -315,6 +466,7 @@ export function setupVideo(ed) {
     if (!job) return;
     const el = job.at ? (performance.now() - job.at) / 1000 : 0, rest = el > 8 && job.p > 0.01 && job.p < 1 ? el * (1 - job.p) / job.p : 0;
     $('[data-step]', m).textContent = tr_(job.step) + (rest ? ` · ${tr_(rest < 90 ? `noch ca. ${Math.max(5, Math.round(rest / 5) * 5)} s` : `noch ca. ${Math.ceil(rest / 60)} min`)}` : '');
+    $('[data-speed]', m).textContent = el < 4 || !job.speed || job.p >= 1 ? '' : tr_(`${job.speed.toFixed(1)}-fache Geschwindigkeit`) + (job.uploading > 0.7 ? ' · ' + tr_('wartet überwiegend auf den Upload zum Server') : '');
     $('[data-pct]', m).textContent = pct + ' %';
     $('.progress i', m).style.width = pct + '%';
   }

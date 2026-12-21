@@ -90,6 +90,76 @@ function create({ store, audio, send, readBody, readJson, sendFile, safeName, is
     return send(res, 404, { error: 'Unbekannter Endpunkt' });
   }
 
+  // Eigene Bilder und Videos für den Editor: /api/sessions/<id>/media/…  (s.media, Dateien liegen im Aufnahmeordner)
+  const TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'image/avif', 'video/mp4', 'video/webm', 'video/quicktime', 'video/x-matroska'];
+  const loading = new Map(); // noch nicht fertig hochgeladen: id → { id, sid, name, type, size, seq, bytes }
+  const mediaFile = (s, m) => path.join(store.sessionDir(s.id), `media-${m.id}.bin`);
+  async function media(req, res, url, s, p) {
+    const m = req.method;
+    if (!p[3] && m === 'POST') {
+      const b = await readJson(req);
+      const type = String(b.type || '').toLowerCase();
+      if (!TYPES.includes(type)) return send(res, 400, { error: 'Dieses Format wird nicht unterstützt. Am sichersten sind MP4 (H.264), WebM, JPG und PNG.' });
+      let free = Infinity;
+      try { const st = fs.statfsSync(store.sessionDir(s.id)); free = st.bavail * st.bsize; } catch { /* unbekannt */ }
+      if (free < MIN_FREE + (+b.size || 0)) return send(res, 507, { error: 'Zu wenig Speicherplatz auf dem Server für Video' });
+      const x = { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 8), sid: s.id, name: String(b.name || 'Video').replace(/\.[^.]*$/, '').slice(0, 80) || 'Video', type, size: +b.size || 0, seq: 0, bytes: 0 };
+      fs.writeFileSync(mediaFile(s, x), Buffer.alloc(0));
+      loading.set(x.id, x);
+      return send(res, 200, { id: x.id });
+    }
+    const up = loading.get(p[3]);
+    if (up && up.sid === s.id) {
+      const f = mediaFile(s, up);
+      if (p[4] === 'chunk' && m === 'POST') {
+        const seq = parseInt(url.searchParams.get('seq'), 10), data = await readBody(req);
+        if (seq < up.seq) return send(res, 200, { next: up.seq });
+        if (seq !== up.seq || up.bytes + data.length > up.size) return send(res, 409, { error: 'Upload fehlgeschlagen' });
+        if (fs.statSync(f).size !== up.bytes) fs.truncateSync(f, up.bytes);
+        fs.appendFileSync(f, data);
+        up.bytes += data.length; up.seq++;
+        return send(res, 200, { next: up.seq });
+      }
+      if (p[4] === 'end' && m === 'POST') {
+        const b = await readJson(req);
+        if (up.bytes !== up.size) return send(res, 409, { error: 'Upload fehlgeschlagen' });
+        const kind = up.type.startsWith('image/') ? 'image' : 'video';
+        const x = { id: up.id, name: up.name, type: up.type, kind, size: up.size, width: +b.width || 0, height: +b.height || 0, duration: Math.max(0, +b.duration || 0), hasAudio: false };
+        if (kind === 'video') try {
+          let out = '';
+          await audio.run('ffprobe', ['-v', 'error', '-select_streams', 'a', '-show_entries', 'stream=index', '-of', 'csv=p=0', f], { onStdout: d => (out += d) });
+          x.hasAudio = !!out.trim();
+        } catch { /* ohne Ton weiter */ }
+        loading.delete(up.id);
+        (s.media = s.media || []).push(x);
+        store.saveSession(s);
+        return send(res, 200, x);
+      }
+      if (!p[4] && m === 'DELETE') { loading.delete(up.id); fs.rmSync(f, { force: true }); return send(res, 200, { ok: true }); }
+    }
+    const x = (s.media || []).find(i => i.id === p[3]);
+    if (!x) return send(res, 404, { error: 'Datei nicht gefunden' });
+    if (p[4] === 'file' && (m === 'GET' || m === 'HEAD')) return sendFile(req, res, mediaFile(s, x), { 'Content-Type': x.type });
+    // Ton des Videos als zusätzliche Tonspur
+    if (p[4] === 'sound' && m === 'POST') {
+      const b = await readJson(req), id = 'x' + x.id;
+      const old = s.tracks.find(t => t.id === id);
+      if (old) return send(res, 200, old);
+      const t = { id, kind: 'extra', name: x.name.slice(0, 60), file: id + '.mp3', offset: 0, bytes: 0, ended: true, duration: null };
+      const f = store.trackFile(s, t);
+      try {
+        await audio.runFf(['-hide_banner', '-loglevel', 'error', '-y', '-i', mediaFile(s, x), '-map', '0:a:0', '-af', 'aresample=async=1:first_pts=0', '-ar', '48000', '-c:a', 'libmp3lame', '-b:a', '192k', f]);
+        t.bytes = fs.statSync(f).size;
+        t.duration = await audio.probeDuration(f);
+      } catch (e) { fs.rmSync(f, { force: true }); return send(res, 400, { error: 'Der Ton des Videos konnte nicht gelesen werden' }); }
+      s.tracks.push(t);
+      s.rev = (s.rev || 0) + 1; s.revBy = String(b.clientId || ''); s.revAt = Date.now();
+      store.saveSession(s);
+      return send(res, 200, t);
+    }
+    return send(res, 404, { error: 'Unbekannter Endpunkt' });
+  }
+
   // Geschnittenes Video aus dem Editor: Der Browser rendert das Bild und lädt es stückweise hoch, der Export mischt den
   // Ton dazu. Gearbeitet wird mit der Bearbeitung vom Start, weitere Schnitte währenddessen stören also nicht.
   const renders = new Map(); // Aufnahme → { id, file, edl, seq, bytes }
@@ -193,7 +263,7 @@ function create({ store, audio, send, readBody, readJson, sendFile, safeName, is
   const checkAll = () => { for (const s of store.sessions.values()) check(s); };
   setTimeout(() => { for (const s of store.sessions.values()) if (s.renderFile && !renders.has(s.id)) try { dropRender(s); } catch { /* Ordner nicht erreichbar */ } checkAll(); }, 5000);
   setInterval(checkAll, 10 * 60000);
-  return { upload, admin, check, render, getRender, dropRender, muxRender };
+  return { upload, admin, check, media, render, getRender, dropRender, muxRender };
 }
 
 module.exports = { create, roomVideo };

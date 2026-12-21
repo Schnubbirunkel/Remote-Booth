@@ -112,7 +112,7 @@ async function init() {
     sid,
     get session() { return session; }, get edl() { return edl; }, get sources() { return sources; }, get sel() { return sel; },
     get playhead() { return playhead; }, get playing() { return playing; }, get pps() { return pps; }, get scrollLeft() { return Math.round(scroller.scrollLeft); },
-    total: editTotal, redraw: draw, snapshot, touch, seek, contextMenu, startExport,
+    total: editTotal, redraw: draw, snapshot, touch, seek, contextMenu, startExport, addSourceClip, clientId: myClient,
   });
 }
 

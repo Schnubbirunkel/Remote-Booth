@@ -4,7 +4,10 @@
 // Es gibt keine eigene Schnittliste für das Bild: Welche Stelle eines Videos zu sehen ist, ergibt sich immer aus den
 // Ton-Clips der Person (edl.clips). Zusätzlich gespeichert werden nur die Perspektivwechsel, und zwar verankert an einer
 // Stelle der Originalaufnahme. So wandern sie bei jedem Schnitt mit, egal ob in den Spuren oder im Text geschnitten wird.
-//   edl.video = { cuts: [{ id, src, at, view }] }   view: 'auto' | 'grid' | Kennung der Person
+//   edl.video = { cuts: [{ id, src, at, view }], inserts: [{ id, media, from, to }] }
+//   view: 'auto' | 'grid' | Kennung der Person.
+//   inserts: eigene Bilder und Videos, die über den Kameras liegen. from/to sind Anker { src, at, off }; mit sound (Audiodatei
+//   aus demselben Video) gibt es keine Anker, dann läuft das Bild genau dort, wo die Ton-Clips dieser Datei liegen.
 
 const EPS = 0.0005;
 
@@ -37,10 +40,18 @@ export function buildCams(edl, session) {
   return [...cams.values()].filter(c => c.clips.length).sort((a, b) => a.li - b.li);
 }
 
-// Zeitraum des Gesprächs. Davor und danach (Intro, Outro) wird kein Bild gezeigt, das eigentlich weggeschnitten ist.
-export function talkRange(cams) {
-  return cams.length ? [Math.min(...cams.map(c => c.clips[0].start)), Math.max(...cams.map(c => c.end))] : [0, 0];
+// Zeiträume des Gesprächs. Davor, danach und in längeren Lücken (Musik, Einspieler) wird kein Kamerabild gezeigt,
+// das eigentlich weggeschnitten ist.
+const PAUSE = 1.5;
+export function talkRanges(cams) {
+  const out = [];
+  for (const c of cams.flatMap(c => c.clips).sort((a, b) => a.start - b.start)) {
+    const last = out[out.length - 1];
+    if (last && c.start - last[1] <= PAUSE) last[1] = Math.max(last[1], c.start + c.len); else out.push([c.start, c.start + c.len]);
+  }
+  return out;
 }
+export const inTalk = (talk, t) => talk.some(([a, b]) => t >= a - 0.01 && t <= b);
 
 // Letzter Clip, der bei t schon begonnen hat (binäre Suche), bzw. -1
 function lastStarted(clips, t) {
@@ -81,6 +92,11 @@ export function anchorAt(edl, t) {
   c = list.filter(c => c.start > t).sort((a, b) => a.start - b.start)[0];
   return c ? { src: c.src, at: c.in } : null;
 }
+const clipsBySrc = edl => {
+  const m = new Map();
+  for (const c of edl.clips || []) { if (!m.has(c.src)) m.set(c.src, []); m.get(c.src).push(c); }
+  return m;
+};
 // Anker → heutige Schnittzeit. Ist die Stelle herausgeschnitten, gilt der Wechsel ab dem, was danach kommt.
 function anchorTime(bySrc, cut) {
   let next = null, inside = null;
@@ -91,8 +107,7 @@ function anchorTime(bySrc, cut) {
   return inside ? inside.start + Math.max(0, cut.at - inside.in) : next ? next.start : null;
 }
 export function resolveCuts(edl) {
-  const bySrc = new Map();
-  for (const c of edl.clips || []) { if (!bySrc.has(c.src)) bySrc.set(c.src, []); bySrc.get(c.src).push(c); }
+  const bySrc = clipsBySrc(edl);
   const list = [];
   for (const cut of edl.video?.cuts || []) {
     const t = anchorTime(bySrc, cut);
@@ -102,6 +117,55 @@ export function resolveCuts(edl) {
   // Rutschen durch einen Schnitt mehrere Wechsel auf dieselbe Stelle, gilt der letzte
   return list.filter((x, i) => !list[i + 1] || list[i + 1].t - x.t > 0.02);
 }
+
+// ---------- Eigene Bilder und Videos ----------
+// Anker für beliebige Stellen, auch in Musik oder Stille (off = Abstand zum nächstgelegenen Clip)
+function looseAnchor(edl, t) {
+  const clips = (edl.clips || []).filter(c => edl.tracks[c.lane]);
+  const on = clips.filter(c => c.start <= t + EPS && c.start + c.len > t + EPS);
+  let c = on.find(c => edl.tracks[c.lane].kind === 'rec') || on[0];
+  if (c) return { src: c.src, at: c.in + Math.max(0, t - c.start) };
+  c = clips.filter(c => c.start > t).sort((a, b) => a.start - b.start)[0];
+  if (c) return { src: c.src, at: c.in, off: t - c.start };
+  c = clips.sort((a, b) => b.start + b.len - a.start - a.len)[0];
+  return c ? { src: c.src, at: c.in + c.len - 0.002, off: t - (c.start + c.len) + 0.002 } : null;
+}
+// Das Ende hängt am letzten Stück davor, damit es beim Kürzen und Verschieben bei diesem bleibt
+const TAIL = 0.004;
+export function insertAnchors(edl, a, b) {
+  const from = looseAnchor(edl, a), to = looseAnchor(edl, b - TAIL);
+  return from && to ? { from, to: { ...to, off: (to.off || 0) + TAIL } } : null;
+}
+// [{ a, b, x, ins, m }]: im Schnitt von a bis b zu sehen, x = Stelle in der Datei bei a
+export function resolveInserts(edl, media) {
+  const byId = new Map((media || []).map(m => [m.id, m])), bySrc = clipsBySrc(edl), out = [];
+  const time = k => {
+    const t = anchorTime(bySrc, k), l = bySrc.get(k.src);
+    return t != null ? t + (k.off || 0) : l ? Math.max(...l.map(c => c.start + c.len)) : null;
+  };
+  for (const ins of edl.video?.inserts || []) {
+    const m = byId.get(ins.media);
+    if (!m) continue;
+    if (ins.sound) { for (const c of bySrc.get(ins.sound) || []) out.push({ a: c.start, b: c.start + c.len, x: c.in, ins, m }); continue; }
+    const a = time(ins.from), b = time(ins.to);
+    if (a != null && b - a > 0.05) out.push({ a: Math.max(0, a), b, x: 0, ins, m });
+  }
+  return out;
+}
+const mediaFile = m => ({ key: 'm' + m.id, path: `media/${m.id}/file`, image: m.kind === 'image' });
+
+// Was ist zur Schnittzeit t zu sehen? [{ cam, file, t }], leer = Titelbild. Kürzere Videos laufen in Schleife.
+export function sceneAt({ cams, shots, talk, inserts }, t) {
+  const x = inserts.findLast(i => t >= i.a - EPS && t < i.b - EPS);
+  if (x) return [{ cam: { name: x.m.name }, file: mediaFile(x.m), t: x.m.kind === 'image' ? 0 : Math.max(0, x.x + t - x.a) % Math.max(0.1, x.m.duration || Infinity) }];
+  if (!cams.length || !inTalk(talk, t)) return [];
+  return camsFor(shotAt(shots, t)?.view, cams).map(cam => {
+    const c = camTime(cam, t);
+    return { cam, file: c && camFile(c.v), t: c?.t };
+  });
+}
+const camFile = v => ({ key: v.id, path: `videos/${v.id}/file`, image: false });
+export const sceneFiles = ({ cams, inserts }) => [...new Map([...cams.flatMap(c => c.videos.map(camFile)), ...inserts.map(i => mediaFile(i.m))].map(f => [f.key, f])).values()];
 
 // ---------- Automatik: wer spricht, ist im Bild ----------
 const STEP = 0.25, HOLD = 2.5, CONFIRM = 3;
