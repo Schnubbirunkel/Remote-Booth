@@ -20,14 +20,22 @@ function fit(w, h, res) {
   const k = Math.min(1, res / Math.min(w, h));
   return { width: even(w * k), height: even(h * k) };
 }
+// Hardware-Encoder unterscheiden sich stark: Viele (vor allem unter Windows und Linux) können z. B. nur konstante
+// Bitrate, und der Browser meldet dann die ganze Einstellung als „nicht unterstützt“. Deshalb alle Varianten probieren.
+const MODES = [['variable', 'quality'], ['constant', 'quality'], ['variable', 'realtime'], ['constant', 'realtime']];
 async function findConfig(size, fps, q) {
+  return await findAt(size, fps, q) || (fps > 30 ? await findAt(size, 30, q) : null);
+}
+async function findAt(size, fps, q) {
   const mb = Math.ceil(size.width / 16) * Math.ceil(size.height / 16);
   const level = LEVELS.find(l => mb <= l[0] && mb * fps <= l[1]);
   if (!level) return null;
   for (const profile of ['6400', '4d00', '42e0']) { // High, Main, Constrained Baseline
-    const cfg = { codec: `avc1.${profile}${level[2]}`, ...size, framerate: fps, bitrate: bitrate(size.width, size.height, fps, q),
-      bitrateMode: 'variable', latencyMode: 'quality', hardwareAcceleration: HW, avc: { format: 'avc' } };
-    try { if ((await VideoEncoder.isConfigSupported(cfg)).supported) return cfg; } catch { /* nächstes Profil */ }
+    for (const [bitrateMode, latencyMode] of MODES) {
+      const cfg = { codec: `avc1.${profile}${level[2]}`, ...size, framerate: fps, bitrate: bitrate(size.width, size.height, fps, q),
+        bitrateMode, latencyMode, hardwareAcceleration: HW, avc: { format: 'avc' } };
+      try { if ((await VideoEncoder.isConfigSupported(cfg)).supported) return cfg; } catch { /* nächste Variante */ }
+    }
   }
   return null;
 }
@@ -57,7 +65,8 @@ function onChunk(chunk, meta) {
   chunk.copyTo(data);
   const key = chunk.type === 'key';
   // Dekodierzeiten = Eingangszeiten in Reihenfolge; stimmt auch, falls der Encoder B-Bilder umsortiert
-  const s = { data, key, dts: ticks(dtsQueue.shift() ?? chunk.timestamp), pts: ticks(chunk.timestamp), duration: 0 };
+  // („realtime“ sortiert nie um, darf aber Bilder auslassen – dort gilt die Bildzeit)
+  const s = { data, key, dts: ticks(config.latencyMode === 'realtime' ? chunk.timestamp : dtsQueue.shift() ?? chunk.timestamp), pts: ticks(chunk.timestamp), duration: 0 };
   const last = pend[pend.length - 1];
   if (last) last.duration = Math.max(1, s.dts - last.dts);
   if (last && (key || pendBytes > MAX_BYTES)) flush(false);
@@ -97,12 +106,13 @@ function draw(paint) {
 }
 function encode(source, us) {
   if (encoder.encodeQueueSize > MAX_QUEUE) { dropped++; return; }
+  if (opt.fps > config.framerate && lastUs >= 0 && us - lastUs < 0.75e6 / config.framerate) return; // Encoder schafft nur 30 fps
   us = Math.max(lastUs + 1000, Math.round(us));
   const f = new VideoFrame(source, { timestamp: us });
   const keyFrame = us - lastKeyUs >= KEY_US;
   if (keyFrame) lastKeyUs = us;
   lastUs = us;
-  dtsQueue.push(us);
+  if (config.latencyMode !== 'realtime') dtsQueue.push(us);
   try { encoder.encode(f, { keyFrame }); frames++; } catch (e) { fail('encoder', e.message); } finally { f.close(); }
 }
 
@@ -146,10 +156,13 @@ function releaseSource() {
 onmessage = async ({ data: m }) => {
   if (m.type === 'probe') {
     const ok = [];
-    if (self.VideoEncoder && (m.mainProcessor || self.MediaStreamTrackProcessor)) {
+    const api = !!self.VideoEncoder && !!(m.mainProcessor || self.MediaStreamTrackProcessor);
+    // Direkt nach dem Browserstart kennt der Grafikprozess seine Encoder evtl. noch nicht → einmal nachfragen
+    for (let i = 0; api && !ok.length && i < 2; i++) {
+      if (i) await new Promise(r => setTimeout(r, 1500));
       for (const res of HEIGHTS) if (await findConfig({ width: res * 16 / 9, height: res }, m.fps, 'high')) ok.push(res);
     }
-    postMessage({ type: 'probe', heights: ok });
+    postMessage({ type: 'probe', heights: ok, api });
   } else if (m.type === 'start') opt = m;
   else if (m.type === 'source') {
     releaseSource();

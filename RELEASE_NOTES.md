@@ -1,17 +1,13 @@
-## Remote Booth 1.3.0
+## Remote Booth 1.3.1
 
-**Docker image:** `ghcr.io/schnubbirunkel/remote-booth:1.3.0` (amd64, arm64)
+**Docker image:** `ghcr.io/schnubbirunkel/remote-booth:1.3.1` (amd64, arm64)
 
-### Neues Design / New design
-- **Glas-Oberfläche** im Stil von macOS für Startseite, Aufnahmeraum und Editor.
-  **Glass interface** in the style of macOS for dashboard, recording room and editor.
-- **Vorraum** mit nur noch Name, Mikrofon, Kamera und der Wahl, ob Video aufgenommen wird. Alles Weitere liegt unter „Einstellungen“ mit vier Bereichen (Ton, Bild, Sicherung, Allgemein), auch während des Gesprächs.
-  **Lobby** reduced to name, microphone, camera and whether video is recorded. Everything else is under “Settings” in four sections (audio, video, backup, general), also during the call.
-- **Voreinstellungen statt Einzelwerte** für das Bild im Call und das Teilen des Bildschirms. Über „Eigene Werte“ sind Auflösung und Bildrate weiter frei wählbar. Änderungen gelten sofort.
-  **Presets instead of single values** for call picture and screen sharing. “Custom” still offers every resolution and frame rate. Changes apply immediately.
-- **Studio** mit schwebender Bedienleiste. Die Seitenleiste ist beim Start zu, neue Nachrichten zeigt ein Punkt am Chat-Knopf.
-  **Studio** with a floating control bar. The sidebar starts closed, a dot on the chat button shows new messages.
-- **Startseite**: Umbenennen, Löschen und Spur-Downloads stecken im Menü „…“.
-  **Dashboard**: rename, delete and track downloads moved into the “…” menu.
-- **Editor**: seltene Werkzeuge liegen in den Menüs „Bearbeiten“, „Klang“ und „…“. Bearbeitungen, Exporte und Notizen lassen sich über „Notizen“ einblenden. Alle Tastenkürzel bleiben gleich.
-  **Editor**: less common tools moved into the menus “Edit”, “Sound” and “…”. Edits, exports and notes open with “Notes”. All keyboard shortcuts are unchanged.
+### Videoaufnahme / Video recording
+- **Hardware-Encoder werden zuverlässiger erkannt.** Bisher wurde nur eine einzige Einstellung (variable Bitrate) abgefragt, die viele Encoder nicht anbieten. Jetzt werden auch konstante Bitrate und weitere Varianten geprüft.
+  **Hardware encoders are detected more reliably.** Previously only one setting (variable bitrate) was tried, which many encoders do not offer. Constant bitrate and further variants are now checked too.
+- **Klarer Schalter „Video aufnehmen“** im Vorraum, in den Einstellungen und im Menü „Mehr“ im Studio. Die Auflösung erscheint erst, wenn er an ist.
+  **A clear “Record video” switch** in the lobby, the settings and the “More” menu in the studio. The resolution only appears once it is on.
+- **„Meine Kamera aufnehmen“**: Jede Person kann die Aufnahme der eigenen Kamera abschalten. Der Ton wird weiter aufgenommen.
+  **“Record my camera”**: everyone can turn off recording of their own camera. Audio is still recorded.
+- Findet der Browser keinen Hardware-Encoder, steht jetzt dabei, was zu tun ist (auch für Brave).
+  If the browser finds no hardware encoder, the message now says what to do (also for Brave).

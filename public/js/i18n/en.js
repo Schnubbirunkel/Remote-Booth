@@ -75,12 +75,22 @@ export default {
     'Tastenkürzel': 'Keyboard shortcuts',
 
     // ---------- Video recording ----------
+    'Video aufnehmen': 'Record video',
+    'Meine Kamera aufnehmen': 'Record my camera',
+    'Kamera wird nicht aufgenommen': 'camera not recorded',
+    'Von dir wird nur der Ton aufgenommen.': 'Only your audio will be recorded.',
+    'Dieser Browser kann Video nicht per Hardware aufnehmen. Nimm Chrome, Edge oder Safari in einer aktuellen Version.': 'This browser cannot record video in hardware. Use a current version of Chrome, Edge or Safari.',
+    'Brave meldet keinen Hardware-Encoder. Schalte unter brave://settings/system die Hardwarebeschleunigung ein und starte Brave neu. Steht danach unter brave://gpu bei „Video Encode“ nicht „Hardware accelerated“, nimm Chrome, Edge oder Safari.': 'Brave reports no hardware encoder. Turn on hardware acceleration under brave://settings/system and restart Brave. If brave://gpu then does not show “Hardware accelerated” for “Video Encode”, use Chrome, Edge or Safari.',
+    'Dein Browser meldet keinen Hardware-Encoder. Schalte in den Browser-Einstellungen unter „System“ die Hardwarebeschleunigung ein und starte ihn neu.': 'Your browser reports no hardware encoder. Turn on hardware acceleration in the browser settings under “System” and restart it.',
+    'Videoaufnahme einschalten': 'Turn on video recording',
+    'Videoaufnahme ausschalten': 'Turn off video recording',
+    'Videoaufnahme ist an': 'Video recording is on',
+    'Videoaufnahme ist aus': 'Video recording is off',
     'Videoqualität': 'Video quality',
     'Standard': 'Standard',
     'Hoch': 'High',
     'Maximal': 'Maximum',
     'Hardware-Encoder wird geprüft …': 'Checking hardware encoder …',
-    'Dieser Browser bietet hier keinen Hardware-Encoder für H.264 an. Von dir wird nur der Ton aufgenommen. Am besten klappt es mit aktuellem Chrome, Edge oder Safari und eingeschalteter Hardwarebeschleunigung.': 'This browser offers no H.264 hardware encoder on this device. Only your audio will be recorded. It works best in a current Chrome, Edge or Safari with hardware acceleration turned on.',
     'In diesem Raum wird dein Kamerabild mit aufgenommen.': 'Your camera is recorded in this room.',
     'Deine Kamera wird mit aufgenommen.': 'Your camera is being recorded too.',
     'Dein Gerät hat keinen Hardware-Encoder für Video – von dir wird nur der Ton aufgenommen.': 'Your device has no hardware video encoder – only your audio is recorded.',
@@ -809,6 +819,7 @@ export default {
   },
 
   patterns: {
+    'Der Host nimmt Video auf, {n}': 'The host records video, {n}',
     'Aufnahme beendet von {name}': 'Recording stopped by {name}',
     'Bild {#n}p · Ton {#b} kbit/s': 'Video {#n}p · Audio {#b} kbit/s',
     'Bild {#n}p': 'Video {#n}p',

@@ -16,18 +16,18 @@ const MIN_FREE = 700e6; // so viel Browser-Speicher bleibt für die Tonspur frei
 const newWorker = () => new Worker('/js/video-worker.js', { type: 'module' });
 const mainProcessor = () => 'MediaStreamTrackProcessor' in window;
 
-// Welche Auflösungen kann dieses Gerät per Hardware encodieren? [] = keine
+// Welche Auflösungen kann dieses Gerät per Hardware encodieren? { heights: [] = keine, api: Browser kann es grundsätzlich }
 export function probeVideo(fps = 30) {
   return new Promise(resolve => {
     let w;
     const end = v => { clearTimeout(timer); w?.terminate(); resolve(v); };
-    const timer = setTimeout(() => end([]), 5000);
+    const timer = setTimeout(() => end({ heights: [], api: true }), 8000);
     try {
       w = newWorker();
-      w.onerror = () => end([]);
-      w.onmessage = e => { if (e.data.type === 'probe') end(e.data.heights); };
+      w.onerror = () => end({ heights: [], api: false });
+      w.onmessage = e => { if (e.data.type === 'probe') end(e.data); };
       w.postMessage({ type: 'probe', fps, mainProcessor: mainProcessor() });
-    } catch { end([]); }
+    } catch { end({ heights: [], api: false }); }
   });
 }
 

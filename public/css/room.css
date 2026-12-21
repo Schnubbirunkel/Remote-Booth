@@ -50,6 +50,7 @@ body.room { overflow: hidden; }
 .side-tip { margin-top: 14px; }
 @media (pointer: coarse) { .side-tip { display: none; } }
 [data-vrec] { display: flex; flex-direction: column; gap: 10px; }
+#vrecBox .set-row > select { width: 160px; }
 .msg .who { font-size: 12px; color: var(--muted); font-weight: 600; }
 .msg .txt { background: var(--glass-2); padding: 8px 12px; border-radius: 14px; margin-top: 3px; white-space: pre-wrap; word-break: break-word; width: fit-content; max-width: 100%; }
 .msg.me .txt { background: var(--accent-2); color: #fff; margin-left: auto; }

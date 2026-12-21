@@ -8,7 +8,7 @@ import { locale, mountLangPicker } from './i18n.js';
 
 const roomId = location.pathname.split('/')[2];
 const myId = clientId();
-const prefs = Object.assign({ ec: true, ns: false, agc: false, bitrate: 192, autoDl: false, mic: '', cam: '', vres: 1080, vfps: 30, sres: 1080, sfps: 30, mirror: true, eco: false },
+const prefs = Object.assign({ ec: true, ns: false, agc: false, bitrate: 192, autoDl: false, mic: '', cam: '', vres: 1080, vfps: 30, sres: 1080, sfps: 30, mirror: true, eco: false, vrecMe: true },
   JSON.parse(localStorage.getItem('ps_prefs') || '{}'));
 const savePrefs = () => localStorage.setItem('ps_prefs', JSON.stringify(prefs));
 
@@ -25,6 +25,7 @@ const uploader = new Uploader();
 // Optionale Videoaufnahme: Einstellung gilt für den ganzen Raum und wird vom Host festgelegt
 const videoUploader = new Uploader({ kind: 'video', gentle: () => !!rec });
 let roomVideo = { on: false, res: 1080, q: 'high' };
+let hwApi = true;
 let hwHeights = null; // Auflösungen, die dieses Gerät per Hardware encodieren kann (null = noch nicht geprüft)
 let vrec = null, vrecTries = 0, vrecFailed = '', lastVideoId = null;
 let mctx = null; // AudioContext für Pegelanzeigen
@@ -294,6 +295,8 @@ function buildStudioChrome() {
     layoutMode === 'grid' ? { icon: icon.maximize, label: 'Fokus-Ansicht', onClick: toggleLayout } : { icon: icon.grid, label: 'Raster-Ansicht', onClick: toggleLayout },
     { icon: icon.link, label: 'Einladungslink kopieren', onClick: () => $('#inviteBtn').click() },
     '-',
+    ...(config.admin && !recSession ? [{ icon: roomVideo.on ? icon.camOff : icon.cam, label: roomVideo.on ? 'Videoaufnahme ausschalten' : 'Videoaufnahme einschalten',
+      onClick: async () => { await saveRoomVideo({ on: !roomVideo.on }); toast(roomVideo.on ? 'Videoaufnahme ist an' : 'Videoaufnahme ist aus'); } }] : []),
     { icon: icon.settings, label: 'Einstellungen', onClick: openSettings },
   ]);
   $('#sideBtn').onclick = () => {
@@ -1022,7 +1025,7 @@ let statusTimer = null;
 function sendStatusSoon() { clearTimeout(statusTimer); statusTimer = setTimeout(sendStatus, 400); }
 function sendStatus() {
   const up = myUploadText();
-  wsSend({ type: 'status', status: { mic: micOn(), cam: camOn(), rec: !!rec, video: vrec ? 'rec' : vrecBlocked() ? 'nohw' : '', upload: up?.text || '', uploadOk: !!up?.ok,
+  wsSend({ type: 'status', status: { mic: micOn(), cam: camOn(), rec: !!rec, video: vrecState(), upload: up?.text || '', uploadOk: !!up?.ok,
     camStream: localStream?.id || '', screen: screenStream ? screenStream.id : '' } });
   updateLocalTile();
   renderPeople();
@@ -1064,10 +1067,10 @@ function renderPeople() {
   const row = (name, s, me) => `<div class="part">
     <div class="avatar" style="background:hsl(${hue(name)} 55% 45%)">${esc(initials(name))}</div>
     <div class="grow"><div style="font-weight:600"><span translate="no">${esc(name)}</span>${me ? ' <span class="muted">(du)</span>' : ''}</div>
-      <div class="muted" style="font-size:12px">${s.mic === false ? 'stumm' : 'Mikro an'} · ${s.cam ? 'Kamera an' : 'Kamera aus'}${s.video === 'rec' ? ' · Video wird aufgenommen' : s.video === 'nohw' ? ' · nur Ton (kein Hardware-Encoder)' : ''}${s.screen ? ' · teilt Bildschirm' : ''}${s.upload ? ' · ' + esc(s.upload) : ''}</div></div>
+      <div class="muted" style="font-size:12px">${s.mic === false ? 'stumm' : 'Mikro an'} · ${s.cam ? 'Kamera an' : 'Kamera aus'}${s.video === 'rec' ? ' · Video wird aufgenommen' : s.video === 'nohw' ? ' · nur Ton (kein Hardware-Encoder)' : s.video === 'off' ? ' · Kamera wird nicht aufgenommen' : ''}${s.screen ? ' · teilt Bildschirm' : ''}${s.upload ? ' · ' + esc(s.upload) : ''}</div></div>
     ${s.rec ? '<span class="badge rec"><span class="dot pulse"></span>REC</span>' : ''}</div>`;
   const up = myUploadText();
-  target.innerHTML = row(myName, { mic: micOn(), cam: camOn(), rec: !!rec, upload: up?.text, screen: !!screenStream, video: vrec ? 'rec' : vrecBlocked() ? 'nohw' : '' }, true) +
+  target.innerHTML = row(myName, { mic: micOn(), cam: camOn(), rec: !!rec, upload: up?.text, screen: !!screenStream, video: vrecState() }, true) +
     [...peers.values()].map(p => row(p.name, p.status || {}, false)).join('');
 }
 
@@ -1104,7 +1107,7 @@ async function onRecStart(info) {
   try {
     await r.start();
     toast(info.by && info.by !== myName ? `Aufnahme gestartet von ${info.by}` : 'Aufnahme läuft');
-    if (info.video?.on && info.by !== myName) toast(vrecBlocked() ? 'Dein Gerät hat keinen Hardware-Encoder für Video – von dir wird nur der Ton aufgenommen.' : 'Deine Kamera wird mit aufgenommen.', { ms: 6000 });
+    if (info.video?.on && prefs.vrecMe && info.by !== myName) toast(vrecBlocked() ? 'Dein Gerät hat keinen Hardware-Encoder für Video – von dir wird nur der Ton aufgenommen.' : 'Deine Kamera wird mit aufgenommen.', { ms: 6000 });
     syncVideoRec();
   } catch (e) {
     console.error(e);
@@ -1136,12 +1139,14 @@ async function stopLocal() {
 // ---------------- Videoaufnahme (optional) ----------------
 const recVideoCfg = () => recSession?.video || (roomVideo.on ? roomVideo : null);
 // Auflösung, die die Kamera für die Aufnahme mindestens liefern soll (0 = keine Videoaufnahme)
-const recRes = () => { const c = recVideoCfg(); return c?.on && hwHeights?.length ? Math.min(c.res, hwHeights[0]) : 0; };
+const recRes = () => { const c = recVideoCfg(); return c?.on && prefs.vrecMe && hwHeights?.length ? Math.min(c.res, hwHeights[0]) : 0; };
+const vrecState = () => (vrec ? 'rec' : !recVideoCfg()?.on ? '' : !prefs.vrecMe ? 'off' : vrecBlocked() ? 'nohw' : '');
 const vrecBlocked = () => !!(recVideoCfg()?.on && (hwHeights?.length === 0 || vrecFailed === 'nohw'));
 
 async function checkHw() {
   if (hwHeights || !roomVideo.on) return;
-  hwHeights = await probeVideo(effFps());
+  const p = await probeVideo(effFps());
+  hwHeights = p.heights; hwApi = p.api;
   renderVideoRec();
 }
 async function setRoomVideo(v, announce = false) {
@@ -1164,37 +1169,45 @@ async function saveRoomVideo(patch) {
 // Bedienfeld für die Videoaufnahme: im Vorraum nur die Auflösung, in den Einstellungen auch Qualität und
 // Speicherbedarf. Der Host stellt ein, Gäste sehen vor dem Beitreten den Hinweis.
 function vrecHint() {
-  if (!roomVideo.on) return '';
+  if (!roomVideo.on || !prefs.vrecMe) return '';
   if (hwHeights == null) return '<p class="set-note">Hardware-Encoder wird geprüft …</p>';
-  if (!hwHeights.length) return '<div class="hint">Dieser Browser bietet hier keinen Hardware-Encoder für H.264 an. Von dir wird nur der Ton aufgenommen. Am besten klappt es mit aktuellem Chrome, Edge oder Safari und eingeschalteter Hardwarebeschleunigung.</div>';
+  if (!hwHeights.length) {
+    const fix = !hwApi ? 'Dieser Browser kann Video nicht per Hardware aufnehmen. Nimm Chrome, Edge oder Safari in einer aktuellen Version.'
+      : navigator.brave ? 'Brave meldet keinen Hardware-Encoder. Schalte unter brave://settings/system die Hardwarebeschleunigung ein und starte Brave neu. Steht danach unter brave://gpu bei „Video Encode“ nicht „Hardware accelerated“, nimm Chrome, Edge oder Safari.'
+        : 'Dein Browser meldet keinen Hardware-Encoder. Schalte in den Browser-Einstellungen unter „System“ die Hardwarebeschleunigung ein und starte ihn neu.';
+    return `<div class="hint"><span>Von dir wird nur der Ton aufgenommen.</span> <span>${fix}</span></div>`;
+  }
   return hwHeights[0] < roomVideo.res ? `<p class="set-note">Dein Gerät schafft bis ${hwHeights[0]}p, damit wird deine Kamera aufgenommen.</p>` : '';
 }
 function renderVideoRec() {
   const lock = recSession ? 'disabled' : '';
-  const cur = roomVideo.on ? roomVideo.res : 0;
-  const seg = `<div class="seg" role="group" aria-label="Video mit aufnehmen">${[[0, 'Aus'], ...VIDEO_RES.map(([v]) => [v, v === 2160 ? '4K' : v + 'p'])]
-    .map(([v, l]) => `<button type="button" data-res="${v}" aria-pressed="${v === cur}" class="${v === cur ? 'active' : ''}" ${lock}>${l}</button>`).join('')}</div>`;
-  const notice = `<div class="hint"><span>In diesem Raum wird dein Kamerabild mit aufgenommen.</span> <span>${resLabel(roomVideo.res)}</span></div>`;
+  const row = (label, small, control, tag = 'div') => `<${tag} class="set-row"><div class="l"><span>${label}</span>${small ? `<small>${small}</small>` : ''}</div>${control}</${tag}>`;
+  const sw = (key, label, small, on) => row(label, small, `<span class="switch"><input type="checkbox" data-vr="${key}" ${on ? 'checked' : ''} ${lock}><span></span></span>`, 'label');
+  const pick = (key, label, small, list, cur) => row(label, small, `<select data-vr="${key}" aria-label="${label}" ${lock}>${list.map(([v, l]) => `<option value="${v}" ${v === cur ? 'selected' : ''}>${l}</option>`).join('')}</select>`);
   for (const box of $$('#vrecBox, [data-vrec]')) {
     const full = box.id !== 'vrecBox';
     box.classList.toggle('hidden', !config.admin && !roomVideo.on);
-    if (!config.admin) box.innerHTML = notice + vrecHint();
-    else if (!full) box.innerHTML = `<span>Video mit aufnehmen</span>${seg}${vrecHint()}`;
-    else box.innerHTML = `<div class="set-list">
-        <div class="set-row"><div class="l"><span>Video mit aufnehmen</span><small>Gilt für alle im Raum</small></div>${seg}</div>
-        ${roomVideo.on ? `<div class="set-row"><div class="l"><span>Videoqualität</span><small>Ungefähr ${gbPerHour(roomVideo.res, roomVideo.q, effFps()).toFixed(1)} GB pro Person und Stunde</small></div>
-          <select data-q aria-label="Videoqualität" ${lock}>${VIDEO_QUALITY.map(([v, l]) => `<option value="${v}" ${v === roomVideo.q ? 'selected' : ''}>${l}</option>`).join('')}</select></div>` : ''}
-      </div>${vrecHint()}`;
-    for (const b of $$('[data-res]', box)) b.onclick = () => { const r = +b.dataset.res; if (r !== cur) saveRoomVideo(r ? { on: true, res: r } : { on: false }); };
-    const q = $('[data-q]', box);
-    if (q) q.onchange = () => saveRoomVideo({ q: q.value });
+    const rows = [];
+    if (config.admin) {
+      rows.push(sw('on', 'Video aufnehmen', 'Gilt für alle im Raum', roomVideo.on));
+      if (roomVideo.on) rows.push(pick('res', 'Auflösung', '', VIDEO_RES, roomVideo.res));
+      if (roomVideo.on && full) rows.push(pick('q', 'Videoqualität', `Ungefähr ${gbPerHour(roomVideo.res, roomVideo.q, effFps()).toFixed(1)} GB pro Person und Stunde`, VIDEO_QUALITY, roomVideo.q));
+    }
+    // Jede Person entscheidet selbst über die eigene Kamera (Host: in den Einstellungen)
+    if (roomVideo.on && (full || !config.admin)) rows.push(sw('me', 'Meine Kamera aufnehmen', config.admin ? '' : `Der Host nimmt Video auf, ${resLabel(roomVideo.res)}`, prefs.vrecMe));
+    box.innerHTML = `<div class="set-list">${rows.join('')}</div>${vrecHint()}`;
+    for (const el of $$('[data-vr]', box)) el.onchange = () => {
+      const k = el.dataset.vr;
+      if (k === 'me') { prefs.vrecMe = el.checked; savePrefs(); renderVideoRec(); applyVideoQuality(); if (inStudio()) sendStatus(); }
+      else saveRoomVideo({ [k]: k === 'on' ? el.checked : k === 'res' ? +el.value : el.value });
+    };
   }
 }
 
 // Aufnahme-Zustand an die Kamera angleichen: starten, Spur wechseln oder (Kamera aus) Schwarzbild
 function syncVideoRec() {
   const cfg = recSession?.video;
-  if (!cfg?.on || !rec || vrecBlocked() || vrecFailed) return;
+  if (!cfg?.on || !prefs.vrecMe || !rec || vrecBlocked() || vrecFailed) return;
   const track = localStream?.getVideoTracks().find(t => t.readyState === 'live') || null;
   if (vrec) return vrec.setTrack(track);
   if (!track) return; // beginnt, sobald die Kamera eingeschaltet wird
