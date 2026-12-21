@@ -389,6 +389,13 @@ async function embedChapters(file, s, totalDur) {
   } finally { fs.rmSync(meta, { force: true }); fs.rmSync(out, { force: true }); }
 }
 // ---------- Optionale Videospuren ----------
+// Videoaufnahme ist in jeder Sitzung zuerst aus. „An“ steht deshalb nur im Speicher und gilt, bis alle den Raum verlassen
+// haben (bzw. 30 min, falls nach dem Einschalten im Vorraum niemand beitritt). Auflösung und Qualität merkt sich der Raum.
+const videoOnAt = new Map(); // Raum → zuletzt eingeschaltet bzw. verlassen
+function roomVideoNow(r) {
+  const at = videoOnAt.get(r.id);
+  return { ...Video.roomVideo(r.video), on: at != null && (rooms.get(r.id)?.clients.size > 0 || Date.now() - at < 30 * 60000) };
+}
 const video = Video.create({ store, audio, send, readBody, readJson, sendFile, safeName, isLive: s => rooms.get(s.roomId)?.recording?.sessionId === s.id });
 
 // ---------- Export-Jobs ----------
@@ -753,7 +760,7 @@ async function api(req, res, url) {
     const r = store.getRoom(p[1]);
     if (!r) return send(res, 404, { error: 'Raum nicht gefunden' });
     const live = rooms.get(r.id);
-    return send(res, 200, { id: r.id, name: r.name, peers: live ? live.clients.size : 0, video: Video.roomVideo(r.video) });
+    return send(res, 200, { id: r.id, name: r.name, peers: live ? live.clients.size : 0, video: roomVideoNow(r) });
   }
 
   // ---- Dateien im Chat (Gast-fähig: wer den Raumlink hat, darf teilen und herunterladen) ----
@@ -955,7 +962,8 @@ async function api(req, res, url) {
       const b = await readJson(req);
       if (b.video) {
         const v = Video.roomVideo(b.video);
-        if (!store.setRoomVideo(p[1], v)) return send(res, 404, { error: 'Raum nicht gefunden' });
+        if (!store.setRoomVideo(p[1], { res: v.res, q: v.q })) return send(res, 404, { error: 'Raum nicht gefunden' });
+        if (v.on) videoOnAt.set(p[1], Date.now()); else videoOnAt.delete(p[1]);
         const live = rooms.get(p[1]);
         if (live) broadcast(live, { type: 'room-video', video: v });
         if (b.name == null) return send(res, 200, store.getRoom(p[1]));
@@ -1315,7 +1323,7 @@ function onConnection(ws, r, url) {
   ws.send(JSON.stringify({
     type: 'welcome', you: clientId, room: { id: r.id, name: r.name },
     peers: [...room.clients].filter(([id]) => id !== clientId).map(([id, c]) => ({ clientId: id, name: c.name, status: c.status })),
-    recording: room.recording, serverTime: Date.now(), history: room.history || [], video: Video.roomVideo(store.getRoom(r.id)?.video),
+    recording: room.recording, serverTime: Date.now(), history: room.history || [], video: roomVideoNow(store.getRoom(r.id) || r),
   }));
   broadcast(room, { type: 'peer-joined', clientId, name }, clientId);
 
@@ -1349,7 +1357,7 @@ function onConnection(ws, r, url) {
       case 'rec-start': {
         if (room.recording) { ws.send(JSON.stringify({ type: 'rec-start', ...room.recording })); break; }
         const s = store.createSession(r);
-        const rv = Video.roomVideo(store.getRoom(r.id)?.video);
+        const rv = roomVideoNow(store.getRoom(r.id) || r);
         s.video = rv.on ? rv : null;
         store.saveSession(s);
         room.recording = { sessionId: s.id, startAt: s.startAt, by: name, video: s.video };
@@ -1391,9 +1399,12 @@ function onConnection(ws, r, url) {
     room.clients.delete(clientId);
     broadcast(room, { type: 'peer-left', clientId });
     if (room.clients.size === 0) {
-      // Leerer Raum: laufende Aufnahme nach 2 Minuten automatisch beenden
+      if (videoOnAt.has(r.id)) videoOnAt.set(r.id, Date.now());
+      // Leerer Raum: laufende Aufnahme nach 2 Minuten automatisch beenden, Videoaufnahme wieder aus
       room.emptyTimer = setTimeout(() => {
-        if (room.clients.size === 0) stopRecording(r.id, room, 'System');
+        if (room.clients.size > 0) return;
+        videoOnAt.delete(r.id);
+        stopRecording(r.id, room, 'System');
       }, 120000);
     }
   });
