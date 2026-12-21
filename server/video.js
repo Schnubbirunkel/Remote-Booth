@@ -1,7 +1,7 @@
 // Optionale Videospuren (H.264 im MP4, von den Teilnehmern lokal per Hardware encodiert).
 // Der Server encodiert kein Video: Er hängt die Häppchen aneinander und verpackt die fertige Datei
 // am Ende neu (Video 1:1 kopiert, eigene Tonspur synchron dazu) – das schafft auch ein kleiner i3.
-// Ablage: s.videos in der meta.json, getrennt von s.tracks, damit Editor und Export unberührt bleiben.
+// Ablage: s.videos in der meta.json, getrennt von s.tracks, damit Ton-Schnitt und Ton-Export unberührt bleiben.
 'use strict';
 const fs = require('fs');
 const path = require('path');
@@ -90,6 +90,57 @@ function create({ store, audio, send, readBody, readJson, sendFile, safeName, is
     return send(res, 404, { error: 'Unbekannter Endpunkt' });
   }
 
+  // Geschnittenes Video aus dem Editor: Der Browser rendert das Bild und lädt es stückweise hoch, der Export mischt den
+  // Ton dazu. Gearbeitet wird mit der Bearbeitung vom Start, weitere Schnitte währenddessen stören also nicht.
+  const renders = new Map(); // Aufnahme → { id, file, edl, seq, bytes }
+  const renderFile = (s, name) => path.join(store.sessionDir(s.id), name);
+  function dropRender(s) {
+    const r = renders.get(s.id);
+    renders.delete(s.id);
+    const name = r?.name || s.renderFile;
+    if (!name) return;
+    fs.rmSync(renderFile(s, name), { force: true });
+    delete s.renderFile;
+    store.saveSession(s);
+  }
+  async function render(req, res, url, s, p) {
+    const m = req.method;
+    if (!p[3] && m === 'POST') {
+      const b = await readJson(req, 16 * 1024 * 1024);
+      if (b.edl?.version !== 2) return send(res, 400, { error: 'Bearbeitung fehlt' });
+      dropRender(s);
+      const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+      const r = { id, name: `render-${id}.part.mp4`, edl: b.edl, seq: 0, bytes: 0 };
+      fs.writeFileSync(renderFile(s, r.name), Buffer.alloc(0));
+      renders.set(s.id, r);
+      s.renderFile = r.name; // zum Aufräumen nach einem Neustart
+      store.saveSession(s);
+      return send(res, 200, { id });
+    }
+    const r = renders.get(s.id);
+    if (!r || r.id !== p[3]) return send(res, 404, { error: 'Video-Export wurde abgebrochen oder neu gestartet' });
+    if (p[4] === 'chunk' && m === 'POST') {
+      const seq = parseInt(url.searchParams.get('seq'), 10);
+      const data = await readBody(req);
+      if (seq < r.seq) return send(res, 200, { next: r.seq }); // Wiederholung nach verlorener Antwort
+      if (seq !== r.seq) return send(res, 409, { error: 'Video-Export: Teil fehlt' });
+      let free = Infinity;
+      try { const st = fs.statfsSync(store.sessionDir(s.id)); free = st.bavail * st.bsize; } catch { /* unbekannt */ }
+      if (free < MIN_FREE) return send(res, 507, { error: 'Zu wenig Speicherplatz auf dem Server für Video' });
+      const f = renderFile(s, r.name);
+      if (fs.statSync(f).size !== r.bytes) fs.truncateSync(f, r.bytes);
+      fs.appendFileSync(f, data);
+      r.bytes += data.length; r.seq++;
+      return send(res, 200, { next: r.seq });
+    }
+    if (!p[4] && m === 'DELETE') { dropRender(s); return send(res, 200, { ok: true }); }
+    return send(res, 404, { error: 'Unbekannter Endpunkt' });
+  }
+  const getRender = (s, id) => { const r = renders.get(s.id); return r && r.id === id && r.bytes ? { file: renderFile(s, r.name), edl: r.edl } : null; };
+  // Bild (unverändert) und fertigen Mix samt Kapiteln in eine Datei
+  const muxRender = (file, mix, out, job) => audio.runFf(['-hide_banner', '-loglevel', 'error', '-y', '-i', file, '-i', mix,
+    '-map', '0:v:0', '-map', '1:a:0', '-map_metadata', '1', '-map_chapters', '1', '-c:v', 'copy', '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', '-f', 'mp4', out], job);
+
   // Fertige Videos in die Warteschlange stellen (nach Upload-Ende von Bild oder Ton, beim Start und regelmäßig)
   function check(s) {
     for (const v of s.videos || []) {
@@ -140,9 +191,9 @@ function create({ store, audio, send, readBody, readJson, sendFile, safeName, is
   }
 
   const checkAll = () => { for (const s of store.sessions.values()) check(s); };
-  setTimeout(checkAll, 5000);
+  setTimeout(() => { for (const s of store.sessions.values()) if (s.renderFile && !renders.has(s.id)) try { dropRender(s); } catch { /* Ordner nicht erreichbar */ } checkAll(); }, 5000);
   setInterval(checkAll, 10 * 60000);
-  return { upload, admin, check };
+  return { upload, admin, check, render, getRender, dropRender, muxRender };
 }
 
 module.exports = { create, roomVideo };

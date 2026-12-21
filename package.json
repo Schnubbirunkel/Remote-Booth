@@ -1,6 +1,6 @@
 {
   "name": "remote-booth",
-  "version": "1.4.2",
+  "version": "1.5.0",
   "description": "Self-hosted remote podcast studio in the browser: separate tracks per guest, editor and export",
   "main": "server/index.js",
   "scripts": {
@@ -9,6 +9,7 @@
   "license": "MIT",
   "dependencies": {
     "@breezystack/lamejs": "^1.2.7",
+    "mediabunny": "1.66.8",
     "ws": "^8.23.0"
   },
   "private": true,

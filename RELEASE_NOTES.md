@@ -1,9 +1,15 @@
-## Remote Booth 1.4.2
+## Remote Booth 1.5.0
 
-**Docker image:** `ghcr.io/schnubbirunkel/remote-booth:1.4.2` (amd64, arm64)
+**Docker image:** `ghcr.io/schnubbirunkel/remote-booth:1.5.0` (amd64, arm64)
 
-### Text und Ton laufen wieder zusammen / Text and audio are in sync
-- **Wortzeiten werden jetzt am Ton geprüft.** Manche Anbieter, vor allem eigene Server, liefern keine oder falsche Wortzeiten. Der Text lief dann dem Ton davon und beim Löschen wurden andere Wörter geschnitten. Remote Booth erkennt das jetzt, transkribiert in kurzen Sätzen und richtet jedes Wort am Ton aus.
-  **Word times are now checked against the audio.** Some providers, especially custom servers, return no word times or wrong ones. The text then ran ahead of the audio and deleting cut different words. Remote Booth now detects this, transcribes in short phrases and aligns every word with the audio.
-- Vorhandene Transkripte bitte einmal neu erstellen: In der Textansicht erscheint dafür der Knopf **„Wortzeiten korrigieren …“**. Schnitte bleiben erhalten.
-  Please redo existing transcripts once: the text view shows the button **“Fix word times …”** for this. Your cuts stay.
+### Video im Editor / Video in the editor
+- **Aufgenommene Videos sind jetzt im Editor zu sehen und folgen jedem Schnitt**, egal ob du in den Spuren oder im Text schneidest.
+  **Recorded videos now show up in the editor and follow every cut**, whether you cut in the tracks or in the text.
+- **Zwischen den Perspektiven schneiden:** Ohne Zutun ist im Bild, wer gerade spricht. Von Hand geht es per Klick oder Taste, auch während der Wiedergabe: **1** bis **9** für eine Person, **G** für alle, **A** für die Automatik. Mit einer Auswahl gilt der Wechsel nur für diesen Bereich.
+  **Switch between camera angles:** by default, whoever is speaking is shown. Switch by hand with a click or a key, even during playback: **1** to **9** for a person, **G** for everyone, **A** for automatic. With a selection, the switch applies only to that range.
+- Die neue Zeile „Kamera“ über den Spuren zeigt alle Wechsel. Kanten lassen sich ziehen, ein Klick öffnet das Menü.
+  The new “Camera” row above the tracks shows every switch. Drag the edges to move them, click for the menu.
+- **Video exportieren** als MP4 mit bis zu 4K. Das Bild rendert dein Computer im Browser, der Server ergänzt nur den Ton. Der Tab muss so lange offen bleiben.
+  **Export the video** as an MP4 in up to 4K. Your computer renders the picture in the browser, the server only adds the audio. Keep the tab open until it is done.
+- Der Ton-Schnitt bleibt, wie er war: Bei Aufnahmen ohne Video ändert sich nichts, und mit „Video“ oben rechts blendest du das Bild aus.
+  Audio editing stays as it was: nothing changes for recordings without video, and the “Video” button at the top right hides the picture.

@@ -1,0 +1,229 @@
+// Gemeinsame Rechenregeln für Video im Editor: Vorschau (Hauptthread) und Export (Worker) nutzen denselben Code,
+// damit das fertige Video genau so aussieht wie die Vorschau.
+//
+// Es gibt keine eigene Schnittliste für das Bild: Welche Stelle eines Videos zu sehen ist, ergibt sich immer aus den
+// Ton-Clips der Person (edl.clips). Zusätzlich gespeichert werden nur die Perspektivwechsel, und zwar verankert an einer
+// Stelle der Originalaufnahme. So wandern sie bei jedem Schnitt mit, egal ob in den Spuren oder im Text geschnitten wird.
+//   edl.video = { cuts: [{ id, src, at, view }] }   view: 'auto' | 'grid' | Kennung der Person
+
+const EPS = 0.0005;
+
+// Eine „Kamera“ je Person: ihre Videos und die Ton-Clips, aus denen sich deren Lage im Schnitt ergibt
+export function buildCams(edl, session) {
+  const audio = new Map((session.tracks || []).map(t => [t.id, t]));
+  const cams = new Map();
+  for (const v of session.videos || []) {
+    const a = v.ready && audio.get(v.audioTrack);
+    if (!a) continue;
+    const key = v.clientId || v.name || v.id;
+    if (!cams.has(key)) cams.set(key, { key, name: v.name, color: '#7c8cff', videos: [], clips: [] });
+    // shift: Tonzeit + shift = Videozeit
+    cams.get(key).videos.push({ id: v.id, src: v.audioTrack, shift: (a.offset || 0) - (v.offset || 0), dur: v.duration || Infinity, width: v.width, height: v.height });
+  }
+  const order = edl.laneOrder || [];
+  for (const cam of cams.values()) {
+    const srcs = new Set(cam.videos.map(v => v.src));
+    cam.clips = (edl.clips || []).filter(c => srcs.has(c.src) && edl.tracks[c.lane]).map(c => ({ start: c.start, len: c.len, in: c.in, src: c.src, lane: c.lane, mute: !!edl.tracks[c.lane].mute }))
+      .sort((x, y) => x.start - y.start || x.mute - y.mute);
+    const first = cam.clips.find(c => !c.mute) || cam.clips[0];
+    if (!first) continue;
+    cam.li = order.indexOf(first.lane);
+    cam.name = edl.tracks[first.lane].name || cam.name;
+    cam.color = edl.tracks[first.lane].color || cam.color;
+    cam.end = Math.max(...cam.clips.map(c => c.start + c.len));
+    cam.ends = []; // größtes Clip-Ende bis zu diesem Index: beendet die Rückwärtssuche früh
+    cam.clips.reduce((m, c, i) => (cam.ends[i] = Math.max(m, c.start + c.len)), 0);
+  }
+  return [...cams.values()].filter(c => c.clips.length).sort((a, b) => a.li - b.li);
+}
+
+// Zeitraum des Gesprächs. Davor und danach (Intro, Outro) wird kein Bild gezeigt, das eigentlich weggeschnitten ist.
+export function talkRange(cams) {
+  return cams.length ? [Math.min(...cams.map(c => c.clips[0].start)), Math.max(...cams.map(c => c.end))] : [0, 0];
+}
+
+// Letzter Clip, der bei t schon begonnen hat (binäre Suche), bzw. -1
+function lastStarted(clips, t) {
+  let lo = 0, hi = clips.length;
+  while (lo < hi) { const m = (lo + hi) >> 1; if (clips[m].start <= t + EPS) lo = m + 1; else hi = m; }
+  return lo - 1;
+}
+export function camClip(cam, t) {
+  const n = lastStarted(cam.clips, t);
+  let hit = null;
+  for (let i = n; i >= 0 && cam.ends[i] > t + EPS; i--) {
+    const c = cam.clips[i];
+    if (t < c.start + c.len - EPS && (!hit || (hit.mute && !c.mute))) { hit = c; if (!c.mute) break; }
+  }
+  return { clip: hit, near: hit || cam.clips[Math.max(0, n)] };
+}
+// Welche Stelle welcher Videodatei gehört zur Schnittzeit t? In Lücken (z. B. ein nur bei dieser Person gelöschtes Wort)
+// läuft das Bild weiter. null = dort gibt es kein Bild.
+export function camTime(cam, t) {
+  const { near } = camClip(cam, t);
+  const x = near.in + (t - near.start);
+  for (const v of cam.videos) {
+    if (v.src !== near.src) continue;
+    const vt = x + v.shift;
+    if (vt >= -0.05 && vt < v.dur) return { v, t: Math.max(0, vt) };
+  }
+  return null;
+}
+
+// ---------- Perspektivwechsel ----------
+// Anker für die Schnittzeit t: möglichst ein Clip, der dort läuft, sonst der nächste folgende
+export function anchorAt(edl, t) {
+  const clips = (edl.clips || []).filter(c => edl.tracks[c.lane]);
+  const rec = clips.filter(c => edl.tracks[c.lane].kind === 'rec');
+  const list = rec.length ? rec : clips;
+  let c = list.find(c => c.start <= t + EPS && c.start + c.len > t + EPS);
+  if (c) return { src: c.src, at: c.in + Math.max(0, t - c.start) };
+  c = list.filter(c => c.start > t).sort((a, b) => a.start - b.start)[0];
+  return c ? { src: c.src, at: c.in } : null;
+}
+// Anker → heutige Schnittzeit. Ist die Stelle herausgeschnitten, gilt der Wechsel ab dem, was danach kommt.
+function anchorTime(bySrc, cut) {
+  let next = null, inside = null;
+  for (const c of bySrc.get(cut.src) || []) {
+    if (cut.at >= c.in - EPS && cut.at < c.in + c.len - EPS) { if (!inside || c.start < inside.start) inside = c; }
+    else if (c.in > cut.at && (!next || c.in < next.in)) next = c;
+  }
+  return inside ? inside.start + Math.max(0, cut.at - inside.in) : next ? next.start : null;
+}
+export function resolveCuts(edl) {
+  const bySrc = new Map();
+  for (const c of edl.clips || []) { if (!bySrc.has(c.src)) bySrc.set(c.src, []); bySrc.get(c.src).push(c); }
+  const list = [];
+  for (const cut of edl.video?.cuts || []) {
+    const t = anchorTime(bySrc, cut);
+    if (t != null) list.push({ t, cut });
+  }
+  list.sort((a, b) => a.t - b.t || a.cut.at - b.cut.at);
+  // Rutschen durch einen Schnitt mehrere Wechsel auf dieselbe Stelle, gilt der letzte
+  return list.filter((x, i) => !list[i + 1] || list[i + 1].t - x.t > 0.02);
+}
+
+// ---------- Automatik: wer spricht, ist im Bild ----------
+const STEP = 0.25, HOLD = 2.5, CONFIRM = 3;
+// sources: Map Audiodatei → { peaks, pps }. Ergebnis: [{ t, view }]
+export function autoShots(cams, sources, total) {
+  if (!cams.length) return [];
+  const n = Math.ceil(total / STEP) + 1;
+  const levels = cams.map(cam => {
+    const raw = new Float32Array(n);
+    for (const c of cam.clips) {
+      const s = sources.get(c.src);
+      if (c.mute || !s?.peaks.length) continue;
+      for (let i = Math.max(0, Math.floor(c.start / STEP)); i < n && i * STEP < c.start + c.len; i++) {
+        const a = c.in + Math.max(0, i * STEP - c.start), b = Math.min(c.in + c.len, a + STEP);
+        let pk = 0;
+        for (let k = Math.floor(a * s.pps), e = Math.min(s.peaks.length, b * s.pps); k < e; k++) if (s.peaks[k] > pk) pk = s.peaks[k];
+        if (pk > raw[i]) raw[i] = pk;
+      }
+    }
+    // Leise und laute Mikrofone vergleichbar machen
+    const sorted = raw.filter(v => v > 0).sort();
+    const ref = sorted[Math.floor(sorted.length * 0.95)] || 1;
+    const out = new Float32Array(n);
+    let sum = 0;
+    for (let i = -2; i < n; i++) { // gleitendes Mittel über 5 Schritte, mittig
+      if (i + 2 < n) sum += Math.min(1.5, raw[i + 2] / ref);
+      if (i - 3 >= 0) sum -= Math.min(1.5, raw[i - 3] / ref);
+      if (i >= 0) out[i] = Math.max(0, sum / 5);
+    }
+    return out;
+  });
+  const has = (k, i) => !!camTime(cams[k], i * STEP);
+  const best = i => { let b = -1; for (let k = 0; k < cams.length; k++) if (has(k, i) && (b < 0 || levels[k][i] > levels[b][i])) b = k; return b; };
+  // Start: wer als Erstes deutlich spricht
+  let cur = -1;
+  for (let i = 0; i < n && cur < 0; i++) { const b = best(i); if (b >= 0 && levels[b][i] > 0.2) cur = b; }
+  if (cur < 0) cur = 0;
+  const shots = [{ t: 0, view: cams[cur].key }];
+  let last = 0, cand = -1, count = 0;
+  for (let i = 1; i < n; i++) {
+    const b = best(i);
+    if (b < 0) continue;
+    if (!has(cur, i)) { cur = b; last = i; count = 0; shots.push({ t: i * STEP, view: cams[b].key }); continue; }
+    if (b === cur || levels[b][i] < 0.15 || levels[b][i] < 1.5 * levels[cur][i]) { count = 0; continue; }
+    if (b !== cand) { cand = b; count = 0; }
+    count++;
+    if (count >= CONFIRM && (i - last) * STEP >= HOLD) {
+      const at = Math.max(last + HOLD / STEP, i - count + 1);
+      cur = b; last = at; count = 0;
+      shots.push({ t: at * STEP, view: cams[b].key });
+    }
+  }
+  return shots;
+}
+
+// Vollständige Bildfolge: [{ a, b, view, cut, auto }] lückenlos von 0 bis total; view ist hier nie 'auto'
+export function buildShots(edl, cams, sources, total) {
+  const known = new Set(cams.map(c => c.key));
+  const cuts = resolveCuts(edl).filter(x => x.t < total && (x.cut.view === 'auto' || x.cut.view === 'grid' || known.has(x.cut.view)));
+  const segs = [];
+  if (!cuts.length || cuts[0].t > 0.02) segs.push({ a: 0, view: 'auto', cut: null });
+  for (const x of cuts) segs.push({ a: x.t, view: x.cut.view, cut: x.cut });
+  segs.forEach((s, i) => { s.b = segs[i + 1]?.a ?? total; });
+  let auto = null;
+  const shots = [];
+  for (const s of segs) {
+    if (s.view !== 'auto') { shots.push({ ...s, auto: false }); continue; }
+    auto = auto || autoShots(cams, sources, total);
+    const inner = [];
+    auto.forEach((x, i) => {
+      const a = Math.max(s.a, x.t), b = Math.min(s.b, auto[i + 1]?.t ?? total);
+      if (b <= a) return;
+      const p = inner[inner.length - 1];
+      if (p && (b - a < 1 || p.view === x.view)) p.b = b;                                   // Bildblitze vermeiden
+      else if (p && p.b - p.a < 1) { p.view = x.view; p.b = b; }
+      else inner.push({ a, b, view: x.view, cut: s.cut, auto: true });
+    });
+    shots.push(...inner);
+  }
+  return { segs, shots };
+}
+export function shotAt(list, t) {
+  let lo = 0, hi = list.length;
+  while (lo < hi) { const m = (lo + hi) >> 1; if (list[m].a <= t + EPS) lo = m + 1; else hi = m; }
+  return list[Math.max(0, lo - 1)] || null;
+}
+// Kameras, die für eine Perspektive gebraucht werden
+export const camsFor = (view, cams) => (view === 'grid' ? cams : cams.filter(c => c.key === view));
+
+// ---------- Bild zusammensetzen ----------
+// frames: Liste { cam, frame }, frame = { w, h, draw(g, sx, sy, sw, sh, dx, dy, dw, dh) } oder null
+export function compose(g, W, H, frames, title) {
+  g.fillStyle = '#0b0e15';
+  g.fillRect(0, 0, W, H);
+  const n = frames.length;
+  if (!n) { text(g, title, W / 2, H / 2, W * 0.8, H * 0.075); return; }
+  const gap = n > 1 ? Math.max(2, Math.round(H / 180)) : 0;
+  const rows = n <= 2 ? 1 : 2, perRow = Math.ceil(n / rows);
+  frames.forEach(({ cam, frame }, i) => {
+    const r = Math.floor(i / perRow), inRow = r === rows - 1 ? n - perRow * (rows - 1) : perRow;
+    const w = (W - gap * (inRow - 1)) / inRow, h = (H - gap * (rows - 1)) / rows;
+    tile(g, cam, frame, (i % perRow) * (w + gap), r * (h + gap), w, h, n === 1);
+  });
+}
+function tile(g, cam, f, x, y, w, h, single) {
+  if (!f) {
+    g.fillStyle = '#161c29'; g.fillRect(x, y, w, h);
+    text(g, cam.name, x + w / 2, y + h / 2, w * 0.8, Math.min(h * 0.09, w * 0.12), cam.color);
+    return;
+  }
+  const kw = w / f.w, kh = h / f.h;
+  // Kacheln füllen; allein im Bild nur bei ähnlichem Seitenverhältnis beschneiden (Hochkant-Kameras bleiben ganz sichtbar)
+  if (!single || Math.max(kw, kh) / Math.min(kw, kh) < 1.35) {
+    const k = Math.max(kw, kh), sw = w / k, sh = h / k;
+    f.draw(g, (f.w - sw) / 2, (f.h - sh) / 2, sw, sh, x, y, w, h);
+  } else {
+    const k = Math.min(kw, kh);
+    f.draw(g, 0, 0, f.w, f.h, x + (w - f.w * k) / 2, y + (h - f.h * k) / 2, f.w * k, f.h * k);
+  }
+}
+function text(g, s, x, y, max, size, color = '#e9ecf3') {
+  g.fillStyle = color; g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.font = `600 ${Math.round(size)}px system-ui, sans-serif`;
+  g.fillText(String(s || ''), x, y, max);
+}

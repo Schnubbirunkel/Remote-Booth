@@ -52,6 +52,7 @@ const PUID = parseInt(process.env.PUID || '', 10), PGID = parseInt(process.env.P
 const CHAT_FILE_MAX_MB = parseInt(process.env.CHAT_FILE_MAX_MB || '2048', 10);
 const APP_VERSION = require('../package.json').version;
 const LAME_FILE = require.resolve('@breezystack/lamejs').replace(/lamejs\.(js|iife\.js)$/, 'lamejs.iife.js');
+const MEDIABUNNY_FILE = path.join(__dirname, '..', 'node_modules', 'mediabunny', 'dist', 'bundles', 'mediabunny.min.mjs');
 
 fs.mkdirSync(DATA_DIR, { recursive: true });
 const settings = new Settings(DATA_DIR);
@@ -271,6 +272,7 @@ const NO_STORE = { 'Cache-Control': 'no-store, max-age=0', 'CDN-Cache-Control': 
 
 function serveStatic(req, res, pathname) {
   if (pathname === '/vendor/lame.js') return sendFile(req, res, LAME_FILE, { 'Cache-Control': 'public, max-age=86400' });
+  if (pathname === '/vendor/mediabunny.js') return sendFile(req, res, MEDIABUNNY_FILE, { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'public, max-age=86400' });
   const file = path.normalize(path.join(PUBLIC_DIR, pathname));
   if (!file.startsWith(PUBLIC_DIR)) return send(res, 403, 'Verboten');
   const ext = path.extname(file).toLowerCase();
@@ -425,8 +427,9 @@ function lanesV2(s, { bypassFx = false, laneIds = null, includeMuted = false } =
   return { files, seekable, durations, lanes: lanes.filter(l => l.clips.length), totalDur };
 }
 
-async function runExportV2(s, opts, job, { useExt, folder, outDir, dir }) {
-  const all = lanesV2(s, { bypassFx: !!opts.bypassFx });
+async function runExportV2(s, opts, job, { useExt, folder, outDir, dir, picture }) {
+  const edl = picture?.edl || s.edl;
+  const all = lanesV2({ ...s, edl }, { bypassFx: !!opts.bypassFx });
   if (!all.lanes.length) throw new Error('Keine Spuren mit Audio vorhanden.');
   const base = {
     totalDur: all.totalDur,
@@ -435,7 +438,7 @@ async function runExportV2(s, opts, job, { useExt, folder, outDir, dir }) {
     channels: opts.channels === 2 ? 2 : 1,
     bitrate: [64, 96, 128, 160, 192, 256, 320].includes(+opts.bitrate) ? +opts.bitrate : 128,
     title: s.name,
-    limiter: opts.bypassFx ? null : (s.edl.master?.limiter || { on: true, ceiling: -1, release: 50 }),
+    limiter: opts.bypassFx ? null : (edl.master?.limiter || { on: true, ceiling: -1, release: 50 }),
   };
   const slug = safeName(s.name).slice(0, 30) + '-' + new Date().toISOString().slice(11, 19).replace(/:/g, '');
   const list = [{ kind: 'mix', name: `${slug}-mix.mp3`, lanes: all.lanes, opt: base }];
@@ -523,15 +526,26 @@ async function runExportV2(s, opts, job, { useExt, folder, outDir, dir }) {
   console.log(`Export ${s.id}: ${list.length} file(s), ${all.lanes.length} tracks, ${twoStage ? 'two-stage' : 'single-stage'}, ${W} parallel, ${((Date.now() - t0) / 1000).toFixed(1)} s`);
   const mix = results.find(x => x?.kind === 'mix');
   if (mix) {
-    try { await embedChapters(mix.path, s, all.totalDur); if (useExt) openUp(mix.path, false); mix.size = fs.statSync(mix.path).size; }
+    try { await embedChapters(mix.path, { edl }, all.totalDur); if (useExt) openUp(mix.path, false); mix.size = fs.statSync(mix.path).size; }
     catch (e) { console.warn('Chapters could not be written:', e.message); }
+  }
+  if (picture) {
+    job.step = 'Bild und Ton werden zusammengefügt';
+    const name = `${slug}-video.mp4`, out = path.join(outDir, name);
+    job.outFiles.push(out);
+    try { await video.muxRender(picture.file, mix.path, out, job); }
+    catch (e) { fs.rmSync(out, { force: true }); throw e; }
+    finally { fs.rmSync(mix.path, { force: true }); }
+    if (useExt) openUp(out, false);
+    results.splice(0, results.length, { ...mix, kind: 'video', name, size: fs.statSync(out).size, createdAt: Date.now(),
+      hostPath: useExt ? path.join(exportDir(), folder, name) : null, path: out });
   }
   s.exports = [...results, ...(s.exports || [])].slice(0, 30);
   store.saveSession(s);
   job.state = 'done'; job.progress = 1; job.step = 'Fertig'; job.results = results; job.endedAt = Date.now();
 }
 
-async function runExport(s, opts) {
+async function runExport(s, opts, picture = null) {
   const job = { state: 'running', progress: 0, step: 'Vorbereiten …', error: null, startedAt: Date.now() };
   jobs.set(s.id, job);
   const dir = store.sessionDir(s.id);
@@ -542,7 +556,7 @@ async function runExport(s, opts) {
   if (useExt) openUp(outDir, true);
   else console.warn(`Export folder ${exportDir()} not writable – saving inside the project folder`);
   try {
-    if (s.edl?.version === 2) return await runExportV2(s, opts, job, { useExt, folder, outDir, dir });
+    if (s.edl?.version === 2) return await runExportV2(s, opts, job, { useExt, folder, outDir, dir, picture });
     const edl = s.edl || { cuts: [], tracks: {} };
     const tracks = [];
     for (const t of s.tracks) {
@@ -975,6 +989,7 @@ async function api(req, res, url) {
         if (b.edl.version === 2) Object.assign(s.edl, {
           version: 2, laneOrder: Array.isArray(b.edl.laneOrder) ? b.edl.laneOrder : [], clips: Array.isArray(b.edl.clips) ? b.edl.clips : [],
           groups: b.edl.groups || {}, knownSources: Array.isArray(b.edl.knownSources) ? b.edl.knownSources : [],
+          ...(Array.isArray(b.edl.video?.cuts) ? { video: { cuts: b.edl.video.cuts } } : {}), // Perspektivwechsel
         });
       }
       if (b.edl || typeof b.name === 'string') { s.rev = (s.rev || 0) + 1; s.revBy = by; s.revAt = Date.now(); }
@@ -1035,6 +1050,7 @@ async function api(req, res, url) {
     if (!p[2] && m === 'DELETE') { jobs.get(s.id + ':transcribe')?.abort.abort(); store.deleteSession(s.id); return send(res, 200, { ok: true }); }
 
     if (p[2] === 'videos' && p[3]) return video.admin(req, res, url, s, p);
+    if (p[2] === 'render') return video.render(req, res, url, s, p);
 
     if (p[2] === 'tracks' && p[3]) {
       const t = s.tracks.find(x => x.id === p[3]);
@@ -1200,7 +1216,10 @@ async function api(req, res, url) {
       if (m === 'POST') {
         if (jobs.get(s.id)?.state === 'running') return send(res, 409, { error: 'Export läuft bereits' });
         const opts = await readJson(req);
-        runExport(s, opts);
+        // Video-Export: Bild kommt fertig aus dem Browser, hier entsteht nur der passende Ton dazu
+        const picture = opts.video ? video.getRender(s, String(opts.video)) : null;
+        if (opts.video && !picture) return send(res, 404, { error: 'Video-Export wurde abgebrochen oder neu gestartet' });
+        runExport(s, opts, picture).finally(() => { if (picture) try { video.dropRender(s); } catch { /* Ordner nicht erreichbar */ } });
         return send(res, 200, { ok: true });
       }
       if (m === 'GET') {

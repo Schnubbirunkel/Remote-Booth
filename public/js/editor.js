@@ -4,6 +4,7 @@
 import { $, $$, esc, api, toast, fmtTime, fmtBytes, modal, confirmDialog, icon, clientId } from './common.js';
 import { t as tr_, locale } from './i18n.js';
 import { setupAssist } from './assist.js';
+import { setupVideo } from './editor-video.js';
 import { FX_SCHEMA, MASTER_SCHEMA, PRESETS, fullFx, fullMaster, applyPreset, fxActive, toSlider, fromSlider, fmtParam, webAudioAutoMakeupDb } from './fx.js';
 
 const sid = location.pathname.split('/')[2];
@@ -106,10 +107,17 @@ async function init() {
   setupTrackMenu();
   setupNotes();
   setupAssistant();
+  // Bild zur Aufnahme (editor-video.js): liest Clips und Abspielposition, ändert selbst nur edl.video
+  videoEd = setupVideo({
+    sid,
+    get session() { return session; }, get edl() { return edl; }, get sources() { return sources; }, get sel() { return sel; },
+    get playhead() { return playhead; }, get playing() { return playing; }, get pps() { return pps; }, get scrollLeft() { return Math.round(scroller.scrollLeft); },
+    total: editTotal, redraw: draw, snapshot, touch, seek, contextMenu, startExport,
+  });
 }
 
 // Helfer und Textansicht (assist.js) arbeiten auf derselben Bearbeitung und Auswahl wie die Spuren
-let assist = null;
+let assist = null, videoEd = null;
 function setupAssistant() {
   assist = setupAssist({
     sid,
@@ -308,6 +316,7 @@ function renderAll() {
   $('#spacer').style.height = H + 'px';
   renderEdits();
   updateSelUi();
+  videoEd?.changed();
   draw();
   updateBars();
   assist?.changed();
@@ -478,6 +487,7 @@ function draw() {
   updateTime();
   drawOverview();
   assist?.tick();
+  videoEd?.tick();
 }
 
 function updateTime() {
@@ -609,7 +619,7 @@ const markManual = () => { lastManual = performance.now(); };
 function onKey(e) {
   if (e.target.closest('input, textarea, select') && e.target.type !== 'range') return;
   if (document.querySelector('.modal')) return;
-  if (assist?.onKey(e)) return;
+  if (assist?.onKey(e) || videoEd?.onKey(e)) return;
   const k = e.key, mod = e.ctrlKey || e.metaKey;
   if (mod && k.toLowerCase() === 'z') { e.preventDefault(); e.shiftKey ? redo() : undo(); return; }
   if (mod && k.toLowerCase() === 'y') { e.preventDefault(); redo(); return; }
@@ -671,6 +681,13 @@ function changed(rerenderHeads = true, fromHistory = false) {
   if (playing) resyncAll();
   applyAllFx();
   if (fxOpen) renderFxPanel();
+  $('#undoBtn').disabled = !undoStack.length;
+  $('#redoBtn').disabled = !redoStack.length;
+}
+
+// Änderung, die den Ton nicht berührt (Perspektivwechsel): speichern, ohne die Wiedergabe neu aufzusetzen
+function touch() {
+  save();
   $('#undoBtn').disabled = !undoStack.length;
   $('#redoBtn').disabled = !redoStack.length;
 }
@@ -1149,12 +1166,16 @@ function openExport() {
     });
     localStorage.setItem('ps_export', JSON.stringify(expPrefs));
     await saveNow();
-    try { await api(`/api/sessions/${sid}/export`, { method: 'POST', body: { ...expPrefs, bypassFx: !expPrefs.applyFx } }); }
+    try { await startExport(); }
     catch (e) { toast(e.message, { error: true }); return; }
-    expJob = { state: 'running', progress: 0, step: 'Vorbereiten …' };
     showExportRunning(m);
-    pollExport();
   };
+}
+async function startExport(extra = {}) {
+  await api(`/api/sessions/${sid}/export`, { method: 'POST', body: { ...expPrefs, bypassFx: !expPrefs.applyFx, ...extra } });
+  expJob = { state: 'running', progress: 0, step: 'Vorbereiten …' };
+  updateExportUi();
+  pollExport();
 }
 function showExportRunning(m) {
   $('[data-go]', m).disabled = true;
@@ -1227,7 +1248,7 @@ function renderExports() {
   const list = session.exports || [];
   const box = $('#exports');
   if (!list.length) { box.innerHTML = '<div class="muted" style="font-size:13px">Noch nichts exportiert.</div>'; return; }
-  box.innerHTML = list.map(x => `<div class="li"><span class="k" style="background:${x.kind === 'mix' ? '#1f2a52' : '#1c2a26'};color:${x.kind === 'mix' ? '#7c8cff' : '#3ddc97'}">${icon.wave}</span>
+  box.innerHTML = list.map(x => `<div class="li"><span class="k" style="background:${x.kind === 'mix' ? '#1f2a52' : '#1c2a26'};color:${x.kind === 'mix' ? '#7c8cff' : '#3ddc97'}">${x.kind === 'video' ? icon.cam : icon.wave}</span>
     <a class="t grow" href="/api/sessions/${sid}/files/${encodeURIComponent(x.name)}" title="${esc(x.hostPath ? 'Gespeichert unter ' + x.hostPath + ' – Klick lädt herunter' : 'Herunterladen')}">${x.hostPath ? '📁 ' : ''}<span translate="no">${esc(x.name)}</span></a>
     <span class="muted mono" style="font-size:12px">${fmtTime(x.duration)} · ${fmtBytes(x.size)}</span>
     <button class="btn sm icon danger" data-n="${esc(x.name)}" title="Löschen">${icon.trash}</button></div>`).join('');
@@ -3276,6 +3297,11 @@ function showShortcuts() {
         [k(C, 'Z') + ' / ' + k(C, S, 'Z'), 'Rückgängig / Wiederholen'],
         [k('?'), 'diese Übersicht'],
       ])}
+      ${session.videos?.length ? sec('Video', [
+        [k('1') + ' ' + k('2') + ' …', 'Person zeigen (ab hier oder für die Auswahl)'],
+        [k('A'), 'Automatik: wer spricht, ist im Bild'],
+        [k('G'), 'alle gleichzeitig zeigen'],
+      ]) : ''}
     </div>
     <div class="row" style="justify-content:flex-end;margin-top:14px"><button class="btn primary" data-close>Schließen</button></div>`);
   m.querySelector('.modal').classList.add('keys');
