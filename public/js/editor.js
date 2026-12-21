@@ -3,6 +3,7 @@
 // der fertige Mix wird beim Export einmalig per ffmpeg auf dem Server berechnet.
 import { $, $$, esc, api, toast, fmtTime, fmtBytes, modal, confirmDialog, icon, clientId } from './common.js';
 import { t as tr_, locale } from './i18n.js';
+import { setupAssist } from './assist.js';
 import { FX_SCHEMA, MASTER_SCHEMA, PRESETS, fullFx, fullMaster, applyPreset, fxActive, toSlider, fromSlider, fmtParam, webAudioAutoMakeupDb } from './fx.js';
 
 const sid = location.pathname.split('/')[2];
@@ -104,6 +105,23 @@ async function init() {
   setupOverview();
   setupTrackMenu();
   setupNotes();
+  setupAssistant();
+}
+
+// Helfer und Textansicht (assist.js) arbeiten auf derselben Bearbeitung und Auswahl wie die Spuren
+let assist = null;
+function setupAssistant() {
+  assist = setupAssist({
+    sid,
+    get edl() { return edl; }, get tracks() { return tracks; }, get sources() { return sources; }, get clipIndex() { return clipIndex; },
+    get playhead() { return playhead; }, get playing() { return playing; }, get sel() { return sel; },
+    setSel(s) { sel = s; selClips.clear(); if (s && !playing) seek(s.a, true); updateSelUi(); draw(); },
+    // Abspielposition bei einem Schnitt davor mitnehmen
+    shiftPlayhead(a, b) { if (playhead > a) playhead = Math.max(a, playhead - (b - a)); },
+    reveal(t) { const x = t * pps - scroller.scrollLeft; if (x < 0 || x > scroller.clientWidth) scrollTo(t); draw(); },
+    playUntil(t) { stopAt = t; play(); },
+    selLaneSet, snapshot, changed, removeRange, deleteEdit, seek, pause, contextMenu, renameTrack, envGainAt,
+  });
 }
 
 // Spuren (Lanes) aus der Bearbeitung aufbauen; Objekte mit Audio-Knoten bleiben erhalten
@@ -261,6 +279,7 @@ function renderAll() {
   updateSelUi();
   draw();
   updateBars();
+  assist?.changed();
 }
 
 // ---------------- Zeichnen ----------------
@@ -413,10 +432,10 @@ function draw() {
   for (const m of edl.markers) {
     const x = xOf(m.t);
     if (x < -100 || x > w + 10) continue;
-    c.fillStyle = '#ffb547';
+    c.fillStyle = m.chapter ? '#3ddc97' : '#ffb547';
     c.fillRect(Math.round(x), 2, 2, RULER - 4);
     c.fillRect(Math.round(x) + 2, 3, 8, 7);
-    c.fillStyle = 'rgba(255,181,71,.25)';
+    c.fillStyle = m.chapter ? 'rgba(61,220,151,.25)' : 'rgba(255,181,71,.25)';
     c.fillRect(Math.round(x), RULER, 1, h - RULER);
   }
   const xp = xOf(playhead);
@@ -427,6 +446,7 @@ function draw() {
   }
   updateTime();
   drawOverview();
+  assist?.tick();
 }
 
 function updateTime() {
@@ -526,7 +546,7 @@ function autoScroll(clientX) {
 // Mausrad/Trackpad irgendwo im Spurbereich (auch Spurköpfe, Lineal, leere Fläche, Scrollbalken, Übersicht):
 //  Strg/Pinch = Zoom · waagerecht/Umschalt = Zeitachse · senkrecht = Spuren (oder Zeitachse, wenn alle Spuren passen)
 function onWheel(e) {
-  if (e.target.closest('.modal, .ctx, #fxPanel, #poolPanel')) return;
+  if (e.target.closest('.modal, .ctx, #fxPanel, #poolPanel, #textView')) return;
   e.preventDefault();
   if (e.altKey && !e.ctrlKey && !e.metaKey && !e.target.closest('#ovrow')) {
     // Alt/Option + Mausrad: Spurhöhe
@@ -557,6 +577,8 @@ const markManual = () => { lastManual = performance.now(); };
 
 function onKey(e) {
   if (e.target.closest('input, textarea, select') && e.target.type !== 'range') return;
+  if (document.querySelector('.modal')) return;
+  if (assist?.onKey(e)) return;
   const k = e.key, mod = e.ctrlKey || e.metaKey;
   if (mod && k.toLowerCase() === 'z') { e.preventDefault(); e.shiftKey ? redo() : undo(); return; }
   if (mod && k.toLowerCase() === 'y') { e.preventDefault(); redo(); return; }
@@ -600,6 +622,7 @@ function updateSelUi() {
   $('#selInfo').textContent = range
     ? `Auswahl ${fmtTime(Math.min(sel.a, sel.b), true)} – ${fmtTime(Math.max(sel.a, sel.b), true)} (${Math.abs(sel.b - sel.a).toFixed(1)} s)${lanesTxt()}`
     : clipsSel ? `${selClips.size} Clip${selClips.size > 1 ? 's' : ''} ausgewählt` : '';
+  assist?.paintSel();
 }
 
 // ---------------- Bearbeiten ----------------
@@ -676,7 +699,7 @@ function renderEdits() {
   if (!items.length) { box.innerHTML = '<div class="muted" style="font-size:13px">Noch keine Stillstellungen oder Marker. Clips anklicken zum Auswählen, Leerfläche ziehen für einen Bereich.</div>'; return; }
   box.innerHTML = items.map((it, i) => {
     if (it.kind === 'mute') return `<div class="li" data-i="${i}"><span class="k" style="background:#2a2030;color:#ff8a96">${icon.volOff}</span><a class="t grow">Still in „${esc(it.tr.name)}“ ab ${fmtTime(it.at, true)}</a><span class="muted mono">${(it.m[1] - it.m[0]).toFixed(1)} s</span><button class="btn sm" data-a="undo">Aufheben</button></div>`;
-    return `<div class="li" data-i="${i}"><span class="k" style="background:#3a2e14;color:#ffb547">${icon.flag}</span><a class="t grow"><span translate="no">${esc(it.mk.label)}</span> · ${fmtTime(it.at, true)}</a><button class="btn sm" data-a="ren">Umbenennen</button><button class="btn sm icon" data-a="undo" title="Entfernen">${icon.x}</button></div>`;
+    return `<div class="li" data-i="${i}"><span class="k" style="${it.mk.chapter ? 'background:#1c2a26;color:#3ddc97' : 'background:#3a2e14;color:#ffb547'}">${icon.flag}</span><a class="t grow">${it.mk.chapter ? '<span class="badge">Kapitel</span> ' : ''}<span translate="no">${esc(it.mk.label)}</span> · ${fmtTime(it.at, true)}</a><button class="btn sm" data-a="ren">Umbenennen</button><button class="btn sm icon" data-a="undo" title="Entfernen">${icon.x}</button></div>`;
   }).join('');
   for (const el of $$('.li', box)) {
     const it = items[+el.dataset.i];
@@ -777,6 +800,7 @@ function setupSync() {
     let r;
     try { r = await api(`/api/sessions/${sid}/rev`); } catch { return; }
     checkRemoteNotes(r);
+    assist?.checkRemote(r);
     // Während der Abfrage selbst gespeichert? Dann ist die Antwort veraltet – nächste Runde prüfen.
     if (saving || saveQueued || conflictOpen || rev !== revBefore) return;
     if (r.rev <= rev) return;
@@ -854,6 +878,7 @@ function saveViewNow(beacon) {
 // Eine Spur dient als Taktgeber, die anderen werden nachgeführt; Schnitte werden übersprungen.
 let clock = { e: 0, perf: 0 };
 let lastSeekAt = 0;
+let stopAt = null; // Probehören: hier anhalten
 
 // Signalweg je Spur: Quelle → Gate → EQ (5 Bänder) → Kompressor → Lautstärke → Summe → Limiter
 let master = null;
@@ -937,8 +962,8 @@ async function play() {
   renderPlayBtn();
 }
 function pause() {
-  playing = false;
-  for (const tr of tracks) { for (const p of tr.players.values()) p.el.pause(); tr.active = null; }
+  playing = false; stopAt = null;
+  for (const tr of tracks) { for (const p of tr.players.values()) p.el.pause(); tr.active = tr.next = null; }
   renderPlayBtn();
   saveView();
 }
@@ -975,6 +1000,7 @@ function frame(now) {
   } else {
     playhead = clock.e + (now - clock.perf) / 1000;
   }
+  if (stopAt != null && playhead >= stopAt) { pause(); draw(); return; }
   if (playhead >= editTotal()) { pause(); playhead = editTotal(); draw(); return; }
   if (sel && Math.abs(sel.b - sel.a) > 0.01 && playhead >= Math.max(sel.a, sel.b) && playhead - Math.max(sel.a, sel.b) < 0.3) {
     pause(); playhead = Math.max(sel.a, sel.b); draw(); return;
@@ -1188,7 +1214,7 @@ setInterval(async () => {
     session = { ...s, edl: session.edl };
     if (changedBytes) {
       await loadSources();
-      for (const tr of tracks) for (const [srcId, p] of tr.players) { const st = sources.get(srcId); if (st) p.el.src = `/api/sessions/${sid}/tracks/${srcId}/audio?v=${st.t.bytes}`; }
+      for (const tr of tracks) for (const [key, p] of tr.players) { const srcId = key.split('|')[0], st = sources.get(srcId); if (st) p.el.src = `/api/sessions/${sid}/tracks/${srcId}/audio?v=${st.t.bytes}`; }
       if (syncSources()) save(); else save();
       await loadTracks(); renderAll();
     }
@@ -2816,7 +2842,7 @@ function deleteEdit(mode) {
     const a = Math.min(sel.a, sel.b), b = Math.max(sel.a, sel.b);
     const lanes = mode === 'rippleAll' ? new Set(edl.laneOrder) : selLaneSet();
     removeRange(a, b, lanes, mode !== 'gap');
-    if (mode === 'rippleAll') edl.markers = edl.markers.filter(m => m.t < a || m.t > b).map(m => (m.t > b ? { ...m, t: m.t - (b - a) } : m));
+    if (mode === 'rippleAll') edl.markers = edl.markers.filter(m => m.chapter || m.t < a || m.t > b).map(m => (m.chapter && m.t > a && m.t <= b ? { ...m, t: a } : m)).map(m => (m.t > b ? { ...m, t: m.t - (b - a) } : m));
     sel = null; playhead = a;
     changed(false);
     toast(mode === 'gap' ? `${(b - a).toFixed(1)} s gelöscht (Lücke bleibt)` : `${(b - a).toFixed(1)} s herausgeschnitten${mode === 'rippleAll' ? ' (alle Spuren)' : ''}`);
@@ -2881,16 +2907,19 @@ function clipMenu(x, y, hit) {
 }
 
 // ---------- Wiedergabe je Spur ----------
-// Pro Spur und Audiodatei ein <audio>-Element; in einer Spur läuft immer nur der Clip unter dem Abspielkopf
-function getPlayer(tr, srcId) {
-  let p = tr.players.get(srcId);
+// Pro Spur und Audiodatei bis zu zwei <audio>-Elemente: Eines spielt den Clip unter dem Abspielkopf, das andere
+// steht schon am Anfang des nächsten Clips bereit. So bleiben auch viele kurze Schnitte hintereinander flüssig.
+function getPlayer(tr, srcId, busy = null) {
+  let key = srcId;
+  if (busy && tr.players.get(key) === busy) key = srcId + '|2';
+  let p = tr.players.get(key);
   if (p) return p;
   const s = sources.get(srcId);
   const el = new Audio();
   el.preload = 'metadata'; // lädt erst beim Abspielen richtig
   el.src = `/api/sessions/${sid}/tracks/${srcId}/audio?v=${s ? s.t.bytes : 0}`;
-  p = { el, node: null };
-  tr.players.set(srcId, p);
+  p = { el, node: null, src: srcId };
+  tr.players.set(key, p);
   connectPlayer(tr, p);
   return p;
 }
@@ -2913,26 +2942,48 @@ function clipAt(laneId, t) {
 }
 function syncLane(tr, t, force, now, isMaster = false) {
   const c = clipAt(tr.id, t);
-  if (!c) { if (tr.active) { tr.active.p.el.pause(); tr.active = null; } return; }
-  const p = getPlayer(tr, c.src);
-  setPlayerGain(p, c, t);
-  const want = c.in + (t - c.start);
-  if (!tr.active || tr.active.p !== p) {
-    if (tr.active) tr.active.p.el.pause();
-    tr.active = { clip: c, p };
-    try { p.el.currentTime = want; } catch { /* lädt noch */ }
-    p.el.play().catch(() => {});
-    tr.lastSeek = now;
+  if (!c) {
+    if (tr.active) { tr.active.p.el.pause(); tr.active = null; }
+    if (playing) prepareNext(tr, t, null);
     return;
   }
-  if (tr.active.clip !== c || force) {
-    tr.active.clip = c;
-    try { p.el.currentTime = want; } catch { /* egal */ }
-    tr.lastSeek = now;
-  } else if (!isMaster && !p.el.seeking && now - (tr.lastSeek || 0) > 400 && Math.abs(p.el.currentTime - want) > 0.06) {
-    p.el.currentTime = want; tr.lastSeek = now;
+  const want = c.in + (t - c.start);
+  const set = p => { try { p.el.currentTime = want; } catch { /* lädt noch */ } tr.lastSeek = now; };
+  const cur = tr.active;
+  // Schließt der Clip nahtlos an (nur geteilt), läuft dasselbe Element einfach weiter
+  const seamless = cur && !force && cur.p.src === c.src && Math.abs(cur.p.el.currentTime - want) < 0.08;
+  if (!cur || force || (cur.clip !== c && !seamless)) {
+    const ready = !force && tr.next?.clip === c && !tr.next.p.el.seeking ? tr.next.p : null;
+    const p = ready || (cur?.p.src === c.src ? cur.p : getPlayer(tr, c.src));
+    if (cur && cur.p !== p) cur.p.el.pause();
+    if (tr.next && tr.next.p !== p) tr.next.p.el.pause();
+    tr.next = null;
+    tr.active = { clip: c, p };
+    setPlayerGain(p, c, t);
+    if (!ready || Math.abs(p.el.currentTime - want) > 0.06) set(p);
+    p.el.play().catch(() => {});
+    return;
   }
+  cur.clip = c;
+  const p = cur.p;
+  setPlayerGain(p, c, t);
+  if (!isMaster && !p.el.seeking && now - (tr.lastSeek || 0) > 400 && Math.abs(p.el.currentTime - want) > 0.06) set(p);
   if (p.el.paused) p.el.play().catch(() => {});
+  prepareNext(tr, c.start + c.len - 0.001, p, t);
+}
+// Nächsten Clip kurz vorher laden und positionieren
+function prepareNext(tr, from, busy, t = from) {
+  const list = clipIndex.get(tr.id) || [];
+  let lo = 0, hi = list.length;
+  while (lo < hi) { const mid = (lo + hi) >> 1; if (list[mid].start <= from) lo = mid + 1; else hi = mid; }
+  const n = list[lo];
+  if (!n || n.start - t > 2 || tr.next?.clip === n) return;
+  const p = getPlayer(tr, n.src, busy);
+  if (p === busy) return;
+  p.el.preload = 'auto';
+  p.el.pause();
+  try { p.el.currentTime = n.in; } catch { /* lädt noch */ }
+  tr.next = { clip: n, p };
 }
 
 // ---------- Clip-Lautstärke ----------
@@ -3154,6 +3205,7 @@ function showShortcuts() {
         ['Mausrad · 2 Finger', 'Scrollen'],
         ['Klick ins Lineal', 'Abspielposition setzen'],
         [k('K'), 'Marker setzen'],
+        [k('T'), 'zwischen Spuren und Text wechseln'],
       ])}
       ${sec('Auswahl & Clips', [
         ['Klick auf Clip', 'Clip wählen (mit Gruppe)'],

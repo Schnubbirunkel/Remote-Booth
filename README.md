@@ -29,6 +29,14 @@ Remote Booth is a small, self-hosted alternative to Riverside or Zencastr. It ru
 - **Media pool** for intros, outros, jingles and sound effects, available in every project
 - Notes with clickable timestamps, edits are saved automatically and synchronised between devices
 
+**Text editing and AI (optional)**
+- **Text view**: switch between the audio tracks and the speakers’ text at any time (key **T**). Delete words and the recording is cut – both views work on the same edit, including selection, playhead and undo
+- Every track is transcribed separately, so speakers are never mixed up; crosstalk from the other person is hidden
+- **Cut pauses** works without AI and without a transcript; **find filler words** only needs a transcript
+- **Chapters** set by hand or by the AI, written into the exported MP3; **AI cut suggestions** that you review before anything is cut
+- Bring your own provider and key (dashboard → *Settings* → *AI*). Transcription: OpenAI, Groq, ElevenLabs, Deepgram, Mistral or your own OpenAI-compatible server. Text: OpenAI, Anthropic, Google Gemini, Mistral, Groq or your own server (e.g. Ollama)
+- Off until you set it up. Audio goes to the chosen transcription provider only when you start a transcription; the text AI only receives the transcript. Keys stay on your server
+
 **Export**
 - MP3 mix with loudness target (e.g. −16 LUFS), fade in/out, optionally every track separately (edited and in sync) or as a raw version without effects
 - Rendered on the server at low priority and in parallel; **preview and export use the same DSP code**, so the export sounds exactly like the editor
@@ -142,6 +150,8 @@ server/audio.js          ffmpeg helpers, export pipeline
 server/export-worker.js  effects and mixing in worker threads
 server/video.js          optional video tracks: upload, final MP4 (stream copy, no video encoding)
 public/js/video-worker.js  hardware H.264 encoding (WebCodecs) → fragmented MP4 (mp4-mux.js)
+server/ai.js             optional: transcription and text AI for all providers
+public/js/assist.js      text view, pauses, filler words, chapters, suggestions
 public/js/dsp-core.js    gate, EQ, compressor, limiter, loudness meter – shared by preview and export
 public/                  interface (no build step, no external CDNs)
 ```

@@ -31,6 +31,7 @@ function runWorker(kind, args, job, onProgress) {
   });
 }
 const audio = require('./audio');
+const { Ai } = require('./ai');
 const Video = require('./video');
 
 const PORT = parseInt(process.env.PORT || '8080', 10);
@@ -54,6 +55,7 @@ const LAME_FILE = require.resolve('@breezystack/lamejs').replace(/lamejs\.(js|ii
 
 fs.mkdirSync(DATA_DIR, { recursive: true });
 const settings = new Settings(DATA_DIR);
+const ai = new Ai(settings);
 // Ordner: Einstellung → Umgebungsvariable → Standard im Datenordner
 const recordingsDir = () => settings.get('recordingsDir') || ENV_RECORDINGS_DIR || path.join(DATA_DIR, 'sessions');
 const exportDir = () => settings.get('exportDir') || ENV_EXPORT_DIR || path.join(DATA_DIR, 'exports');
@@ -219,8 +221,8 @@ function readBody(req, limit = 8 * 1024 * 1024) {
     req.on('error', reject);
   });
 }
-async function readJson(req) {
-  const b = await readBody(req, 2 * 1024 * 1024);
+async function readJson(req, limit = 2 * 1024 * 1024) {
+  const b = await readBody(req, limit);
   try { return b.length ? JSON.parse(b.toString('utf8')) : {}; } catch { throw Object.assign(new Error('Ungültiges JSON'), { status: 400 }); }
 }
 
@@ -322,6 +324,68 @@ function publicSession(s) {
   return { ...s, live: !!(rooms.get(s.roomId)?.recording?.sessionId === s.id) };
 }
 
+// ---------- Transkripte ----------
+// Je Audiodatei eine Datei <spur>.words.json mit Zeiten der Originalaufnahme. Schnitte ändern sie nie:
+// Der Editor leitet den sichtbaren Text immer aus den Clips ab, so zeigen Text- und Spuransicht denselben Stand.
+const wordsFile = (s, t) => store.trackFile(s, t) + '.words.json';
+function readWords(s, t) { try { return JSON.parse(fs.readFileSync(wordsFile(s, t), 'utf8')); } catch { return null; } }
+function writeWords(s, t, data) {
+  const f = wordsFile(s, t);
+  fs.writeFileSync(f + '.tmp', JSON.stringify(data)); fs.renameSync(f + '.tmp', f);
+  s.transcriptsAt = Date.now();
+  store.saveSession(s);
+}
+const jobView = j => (j ? { state: j.state, progress: j.progress, step: j.step, error: j.error, result: j.result, failed: j.failed } : { state: 'idle' });
+
+async function runTranscribe(s, list, opts, job) {
+  try {
+    for (let i = 0; i < list.length; i++) {
+      const { t, diarize } = list[i];
+      job.step = `Transkribiere „${t.name}“ (${i + 1}/${list.length})`;
+      const bytes = t.bytes;
+      try {
+        const r = await ai.transcribe({ file: store.trackFile(s, t), workDir: path.join(TMP_DIR, `words-${s.id}-${t.id}-${Date.now()}`),
+          language: opts.language, diarize, signal: job.abort.signal, onProgress: p => { job.progress = (i + p) / list.length; } });
+        if (!store.getSession(s.id) || !s.tracks.includes(t)) continue; // inzwischen gelöscht
+        writeWords(s, t, { ...r, bytes, createdAt: Date.now() });
+        job.done++;
+      } catch (e) {
+        if (e.cancelled) throw e;
+        console.error('Transcription', t.id, e.message);
+        job.failed.push({ name: t.name, error: e.message });
+      }
+    }
+    if (job.failed.length && !job.done) throw new Error(job.failed[0].error);
+    job.state = 'done'; job.progress = 1; job.step = 'Fertig';
+  } catch (e) {
+    job.state = e.cancelled ? 'cancelled' : 'error'; job.error = e.cancelled ? null : e.message;
+  }
+}
+
+// Kapitel und Vorschläge laufen als Hintergrundauftrag (Tunnel wie Cloudflare trennen lange Anfragen)
+const aiJobs = new Map();
+function startAiJob(fn) {
+  const id = Store.id(9);
+  const job = { state: 'running', progress: 0, step: '', error: null, abort: new AbortController() };
+  aiJobs.set(id, job);
+  fn(job).then(r => { job.result = r; job.state = 'done'; job.progress = 1; })
+    .catch(e => { job.state = e.cancelled ? 'cancelled' : 'error'; job.error = e.cancelled ? null : e.message; })
+    .finally(() => setTimeout(() => aiJobs.delete(id), 15 * 60 * 1000).unref());
+  return id;
+}
+
+// Kapitelmarken in die fertige MP3 schreiben (ID3 – sichtbar in Podcast-Apps), ohne neu zu kodieren
+async function embedChapters(file, s, totalDur) {
+  const list = (s.edl.markers || []).filter(m => m.chapter && m.t >= 0 && m.t < totalDur - 0.05).sort((a, b) => a.t - b.t);
+  if (!list.length) return;
+  const escMeta = v => String(v).replace(/[\r\n]+/g, ' ').replace(/([=;#\\])/g, '\\$1');
+  const meta = file + '.chapters.txt', out = file + '.tmp.mp3';
+  try {
+    fs.writeFileSync(meta, ';FFMETADATA1\n' + list.map((m, i) => `[CHAPTER]\nTIMEBASE=1/1000\nSTART=${Math.round(m.t * 1000)}\nEND=${Math.round((list[i + 1]?.t ?? totalDur) * 1000)}\ntitle=${escMeta(m.label)}\n`).join(''));
+    await audio.run('ffmpeg', ['-v', 'error', '-i', file, '-f', 'ffmetadata', '-i', meta, '-map', '0:a', '-map_metadata', '0', '-map_chapters', '1', '-c', 'copy', '-id3v2_version', '3', '-y', out]);
+    fs.renameSync(out, file);
+  } finally { fs.rmSync(meta, { force: true }); fs.rmSync(out, { force: true }); }
+}
 // ---------- Optionale Videospuren ----------
 const video = Video.create({ store, audio, send, readBody, readJson, sendFile, safeName, isLive: s => rooms.get(s.roomId)?.recording?.sessionId === s.id });
 
@@ -457,6 +521,11 @@ async function runExportV2(s, opts, job, { useExt, folder, outDir, dir }) {
     }, job);
   }
   console.log(`Export ${s.id}: ${list.length} file(s), ${all.lanes.length} tracks, ${twoStage ? 'two-stage' : 'single-stage'}, ${W} parallel, ${((Date.now() - t0) / 1000).toFixed(1)} s`);
+  const mix = results.find(x => x?.kind === 'mix');
+  if (mix) {
+    try { await embedChapters(mix.path, s, all.totalDur); if (useExt) openUp(mix.path, false); mix.size = fs.statSync(mix.path).size; }
+    catch (e) { console.warn('Chapters could not be written:', e.message); }
+  }
   s.exports = [...results, ...(s.exports || [])].slice(0, 30);
   store.saveSession(s);
   job.state = 'done'; job.progress = 1; job.step = 'Fertig'; job.results = results; job.endedAt = Date.now();
@@ -794,6 +863,31 @@ async function api(req, res, url) {
   // ---- Ab hier nur Admin ----
   if (!isAdmin(req)) return send(res, 401, { error: 'Anmeldung erforderlich' });
 
+  // ---- KI: Einstellungen, Kapitel und Schnittvorschläge ----
+  if (p[0] === 'ai') {
+    if (p[1] === 'config' && m === 'GET') return send(res, 200, ai.view());
+    if (p[1] === 'config' && m === 'PATCH') { ai.update(await readJson(req)); return send(res, 200, ai.view()); }
+    const kind = p[2] === 'llm' ? 'llm' : 'stt';
+    if (p[1] === 'test' && m === 'POST') { await ai.test(kind); return send(res, 200, { ok: true }); }
+    if (p[1] === 'models' && m === 'GET') return send(res, 200, await ai.models(kind));
+    if (p[1] === 'jobs' && !p[2] && m === 'POST') {
+      const b = await readJson(req, 16 * 1024 * 1024);
+      const lines = (Array.isArray(b.lines) ? b.lines : []).map(l => ({ t: Math.max(0, +l.t || 0), who: String(l.who || '').slice(0, 60), text: String(l.text || '').slice(0, 5000) })).filter(l => l.text);
+      if (!lines.length) return send(res, 400, { error: 'Es gibt noch kein Transkript.' });
+      ai.conf('llm'); // fehlt die Einrichtung, kommt die Meldung sofort
+      const id = startAiJob(job => (b.kind === 'chapters'
+        ? ai.chapters(lines, { signal: job.abort.signal, count: Math.max(0, Math.min(50, Math.round(+b.count || 0))) })
+        : ai.suggestions(lines, { signal: job.abort.signal, lang: b.lang, onProgress: x => { job.progress = x; } })));
+      return send(res, 200, { id });
+    }
+    if (p[1] === 'jobs' && p[2]) {
+      const j = aiJobs.get(p[2]);
+      if (!j) return send(res, 404, { error: 'Auftrag nicht gefunden (Server neu gestartet?)' });
+      if (m === 'DELETE') j.abort.abort();
+      return send(res, 200, jobView(j));
+    }
+  }
+
   // ---- Mediapool: Intros, Outros, Jingles, Soundeffekte – in allen Projekten verfügbar ----
   if (p[0] === 'library') {
     if (!p[1] && m === 'GET') return send(res, 200, libList());
@@ -868,7 +962,7 @@ async function api(req, res, url) {
 
     if (!p[2] && m === 'GET') return send(res, 200, publicSession(s));
     if (!p[2] && m === 'PATCH') {
-      const b = await readJson(req);
+      const b = await readJson(req, 16 * 1024 * 1024); // viele kleine Schnitte (Textansicht) ergeben lange Clip-Listen
       const by = String(b.clientId || '').slice(0, 40);
       // Schutz vor Überschreiben: Bearbeitungen tragen die Revision mit, auf der sie beruhen.
       // Hat inzwischen ein anderes Gerät gespeichert, gibt es 409 statt stillem Überschreiben.
@@ -887,8 +981,42 @@ async function api(req, res, url) {
       store.saveSession(s);
       return send(res, 200, { ok: true, updatedAt: s.updatedAt, rev: s.rev || 0 });
     }
+    // Transkripte: alle Spuren lesen, einzelne Wörter korrigieren, Sprecher benennen
+    if (p[2] === 'transcripts') {
+      if (!p[3] && m === 'GET') return send(res, 200, { at: s.transcriptsAt || 0, tracks: Object.fromEntries(s.tracks.map(t => [t.id, readWords(s, t)]).filter(([, w]) => w)) });
+      const t = p[3] && s.tracks.find(x => x.id === p[3]), w = t && readWords(s, t);
+      if (!w) return send(res, 404, { error: 'Transkript nicht gefunden' });
+      if (m === 'PATCH') {
+        const b = await readJson(req);
+        if (b.word && w.words[b.word.i]) {
+          const text = String(b.word.text || '').replace(/\s+/g, ' ').trim().slice(0, 120);
+          if (!text) return send(res, 400, { error: 'Das Wort darf nicht leer sein.' });
+          w.words[b.word.i][2] = text;
+        }
+        if (b.speaker) w.speakers = { ...w.speakers, [Math.max(0, Math.round(+b.speaker.id || 0))]: String(b.speaker.name || '').trim().slice(0, 60) };
+        writeWords(s, t, w);
+        return send(res, 200, { at: s.transcriptsAt });
+      }
+    }
+    if (p[2] === 'transcribe') {
+      const key = s.id + ':transcribe', cur = jobs.get(key);
+      if (m === 'GET') return send(res, 200, jobView(cur));
+      if (m === 'DELETE') { cur?.abort.abort(); return send(res, 200, { ok: true }); }
+      if (m === 'POST') {
+        if (cur?.state === 'running') return send(res, 409, { error: 'Transkription läuft bereits' });
+        const b = await readJson(req);
+        ai.conf('stt');
+        const list = (Array.isArray(b.tracks) ? b.tracks : []).map(x => ({ t: s.tracks.find(t => t.id === x.id), diarize: !!x.diarize }))
+          .filter(x => x.t && fs.existsSync(store.trackFile(s, x.t)) && fs.statSync(store.trackFile(s, x.t)).size);
+        if (!list.length) return send(res, 400, { error: 'Keine Spur mit Audio ausgewählt.' });
+        const job = { state: 'running', progress: 0, step: 'Vorbereiten …', error: null, failed: [], done: 0, abort: new AbortController() };
+        jobs.set(key, job);
+        runTranscribe(s, list, { language: /^[a-z]{2}$/.test(b.language || '') ? b.language : '' }, job);
+        return send(res, 200, { ok: true });
+      }
+    }
     // Kleine Abfrage für den Abgleich zwischen Geräten
-    if (p[2] === 'rev' && m === 'GET') return send(res, 200, { rev: s.rev || 0, revBy: s.revBy || '', revAt: s.revAt || 0, notesAt: s.notesAt || 0, notesBy: s.notesBy || '' });
+    if (p[2] === 'rev' && m === 'GET') return send(res, 200, { rev: s.rev || 0, revBy: s.revBy || '', revAt: s.revAt || 0, notesAt: s.notesAt || 0, notesBy: s.notesBy || '', transcriptsAt: s.transcriptsAt || 0 });
     // Notizblock im Editor (eigenes Feld, damit Tippen keine Bearbeitungs-Konflikte auslöst)
     if (p[2] === 'notes' && (m === 'PUT' || m === 'POST')) {
       const b = await readJson(req);
@@ -904,7 +1032,7 @@ async function api(req, res, url) {
       store.saveSession(s);
       return send(res, 200, { ok: true });
     }
-    if (!p[2] && m === 'DELETE') { store.deleteSession(s.id); return send(res, 200, { ok: true }); }
+    if (!p[2] && m === 'DELETE') { jobs.get(s.id + ':transcribe')?.abort.abort(); store.deleteSession(s.id); return send(res, 200, { ok: true }); }
 
     if (p[2] === 'videos' && p[3]) return video.admin(req, res, url, s, p);
 
@@ -919,6 +1047,7 @@ async function api(req, res, url) {
         const copy = { ...t, id, kind: 'extra', name: (t.name + ' (Kopie)').slice(0, 60), file: id + path.extname(t.file) };
         fs.copyFileSync(file, store.trackFile(s, copy));
         try { fs.copyFileSync(file + '.peaks', store.trackFile(s, copy) + '.peaks'); } catch { /* wird neu berechnet */ }
+        try { fs.copyFileSync(wordsFile(s, t), wordsFile(s, copy)); } catch { /* kein Transkript */ }
         s.tracks.splice(s.tracks.indexOf(t) + 1, 0, copy);
         s.edl = s.edl || { cuts: [], tracks: {} };
         const src = JSON.parse(JSON.stringify(s.edl.tracks?.[t.id] || {}));
@@ -942,7 +1071,7 @@ async function api(req, res, url) {
         s.tracks = s.tracks.filter(x => x !== t);
         s.rev = (s.rev || 0) + 1; s.revBy = String(url.searchParams.get('clientId') || ''); s.revAt = Date.now();
         if (s.edl?.tracks) delete s.edl.tracks[t.id];
-        fs.rmSync(file, { force: true }); fs.rmSync(file + '.peaks', { force: true });
+        fs.rmSync(file, { force: true }); fs.rmSync(file + '.peaks', { force: true }); fs.rmSync(wordsFile(s, t), { force: true });
         store.saveSession(s);
         return send(res, 200, { ok: true });
       }

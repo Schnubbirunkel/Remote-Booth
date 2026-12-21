@@ -29,6 +29,14 @@ Remote Booth ist eine kleine, selbst gehostete Alternative zu Riverside oder Zen
 - **Mediapool** für Intros, Outros, Jingles und Soundeffekte, in jedem Projekt verfügbar
 - Notizen mit anklickbaren Zeitstempeln; Bearbeitungen werden automatisch gespeichert und zwischen Geräten abgeglichen
 
+**Text-Editing und KI (optional)**
+- **Textansicht**: jederzeit zwischen Tonspuren und dem Text der Sprecher wechseln (Taste **T**). Wörter löschen schneidet die Aufnahme – beide Ansichten arbeiten am selben Schnitt, samt Auswahl, Abspielposition und Rückgängig
+- Jede Spur wird einzeln transkribiert, Sprecher werden also nie vermischt; Übersprechen der anderen Person wird ausgeblendet
+- **Pausen schneiden** geht ohne KI und ohne Transkript, **Füllwörter finden** braucht nur ein Transkript
+- **Kapitel** von Hand oder von der KI, sie landen in der exportierten MP3; **KI-Schnittvorschläge**, die du vor dem Schneiden prüfst
+- Eigener Anbieter mit eigenem Schlüssel (Startseite → *Einstellungen* → *KI*). Transkription: OpenAI, Groq, ElevenLabs, Deepgram, Mistral oder ein eigener OpenAI-kompatibler Server. Text: OpenAI, Anthropic, Google Gemini, Mistral, Groq oder ein eigener Server (z. B. Ollama)
+- Aus, bis du es einrichtest. Audio geht nur an den gewählten Anbieter, wenn du eine Transkription startest; die Text-KI bekommt nur das Transkript. Die Schlüssel bleiben auf deinem Server
+
 **Export**
 - MP3-Mix mit Lautheitsziel (z. B. −16 LUFS), Ein-/Ausblenden, auf Wunsch jede Spur einzeln (geschnitten und synchron) oder als Rohfassung ohne Effekte
 - Läuft auf dem Server mit niedriger Priorität und parallel auf mehreren Kernen; **Vorschau und Export rechnen mit demselben Effekt-Code**, der Export klingt also genau wie im Editor

@@ -1,5 +1,6 @@
 // Ersteinrichtung, Einstellungen und Ordnerauswahl (Dateibrowser auf dem Server)
 import { $, $$, esc, api, toast, modal, icon } from './common.js';
+import { openAiSettings } from './ai-settings.js';
 import { LANGS, currentLang, setLang, t } from './i18n.js';
 
 // ---------- Ordnerauswahl ----------
@@ -130,6 +131,9 @@ export async function openSettings() {
       <fieldset class="col st-group"><legend>Speicherorte</legend>${folderRows(values)}
         <p class="muted st-note">Ein neuer Aufnahmeordner gilt für neue Aufnahmen; bestehende Projekte bleiben, wo sie sind, und weiterhin sichtbar. Der Mediapool zieht in den neuen Ordner um.</p>
       </fieldset>
+      <fieldset class="col st-group"><legend>KI (optional)</legend>
+        <div class="row"><span class="muted st-note grow">Eigener Zugang für Transkription, Kapitel und Schnittvorschläge im Editor.</span><button type="button" class="btn sm" data-ai>KI einrichten …</button></div>
+      </fieldset>
       <fieldset class="col st-group"><legend>Passwort</legend>
         ${s.passwordFromEnv ? '<p class="muted">Das Passwort ist über die Umgebungsvariable APP_PASSWORD festgelegt und lässt sich hier nicht ändern.</p>' : `
         ${s.hasPassword ? '<label class="field">Aktuelles Passwort<input type="password" data-cur autocomplete="current-password"></label>' : ''}
@@ -144,6 +148,7 @@ export async function openSettings() {
     </div>`);
   m.querySelector('.modal').classList.add('settings');
   wireFolderRows(m, values);
+  $('[data-ai]', m).onclick = () => openAiSettings();
   $('[data-x]', m).onclick = () => m.close();
   $('[data-save]', m).onclick = async () => {
     const body = { language: $('[data-lang]', m).value };

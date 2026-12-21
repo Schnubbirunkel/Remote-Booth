@@ -1,13 +1,15 @@
-## Remote Booth 1.1.0
+## Remote Booth 1.2.0
 
-**Docker image:** `ghcr.io/schnubbirunkel/remote-booth:1.1.0` (amd64, arm64)
+**Docker image:** `ghcr.io/schnubbirunkel/remote-booth:1.2.0` (amd64, arm64)
 
-### Optionale Videoaufnahme / Optional video recording
-- Der Host kann pro Raum **„Video mit aufnehmen“** einschalten (Vorraum oder Geräte-Einstellungen). Standard ist aus, Gäste sehen einen Hinweis, bevor sie beitreten.
-  The host can turn on **“Record video too”** per room (lobby or device settings). Off by default; guests see a notice before joining.
-- Drei Auflösungen (720p, 1080p, 4K) und drei Qualitätsstufen (Standard, Hoch, Maximal), unabhängig von der Auflösung im Call.
-  Three resolutions (720p, 1080p, 4K) and three quality levels (standard, high, maximum), independent of the call resolution.
-- Encodiert wird lokal bei jeder Person mit dem **Hardware-Encoder (H.264)**. Ohne Hardware-Encoder wird nur der Ton aufgenommen, es gibt kein Ausweichen auf die CPU. Der Server encodiert kein Video.
-  Encoding happens on each person's device with the **hardware encoder (H.264)**. Without one, only audio is recorded; there is no CPU fallback. The server does not encode video.
-- Pro Person entsteht ein MP4 mit synchroner eigener Tonspur, herunterladbar auf der Startseite. Videos werden getrennt vom Ton hochgeladen und bremsen ihn nicht.
-  One MP4 per person with their own audio in sync, downloadable on the dashboard. Video uploads run separately and never hold up audio.
+### Text-Editing und KI, alles optional / Text editing and AI, all optional
+- **Textansicht im Editor** (Taste **T**): Wörter löschen schneidet die Aufnahme. Tonspuren und Text arbeiten am selben Schnitt, du kannst jederzeit wechseln, auch während der Wiedergabe.
+  **Text view in the editor** (key **T**): deleting words cuts the recording. Tracks and text share the same edit, switch at any time, even during playback.
+- Jede Spur wird einzeln transkribiert, Sprecher werden nie vermischt. Übersprechen wird ausgeblendet.
+  Every track is transcribed separately, speakers are never mixed up. Crosstalk is hidden.
+- **Assistent**: Pausen schneiden (ohne KI), Füllwörter finden, KI-Schnittvorschläge zum Prüfen, Kapitel. Kapitel stehen auch in der exportierten MP3.
+  **Assistant**: cut pauses (no AI), find filler words, AI cut suggestions to review, chapters. Chapters are also written into the exported MP3.
+- **Eigene KI** unter Einstellungen → KI: OpenAI, Groq, ElevenLabs, Deepgram, Mistral, Anthropic, Google Gemini oder ein eigener OpenAI-kompatibler Server. Ohne Einrichtung wird nichts gesendet.
+  **Your own AI** under Settings → AI: OpenAI, Groq, ElevenLabs, Deepgram, Mistral, Anthropic, Google Gemini or your own OpenAI-compatible server. Nothing is sent until you set it up.
+- OpenAI schaltet `whisper-1` am 26.02.2027 ab. Der Nachfolger liefert keine Wortzeiten, sie werden dann geschätzt. Groq, ElevenLabs und Deepgram liefern genaue Wortzeiten.
+  OpenAI shuts down `whisper-1` on 26 Feb 2027. Its successor has no word times, so they will be estimated. Groq, ElevenLabs and Deepgram deliver exact word times.

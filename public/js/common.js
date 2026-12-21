@@ -127,6 +127,7 @@ export const icon = {
   skipFwd: P('<path d="M13 19l9-7-9-7zM2 19l9-7-9-7z"/>'),
   wave: P('<path d="M2 12h2M6 8v8M10 4v16M14 7v10M18 10v4M22 12h0"/>'),
   x: P('<path d="M18 6L6 18M6 6l12 12"/>'),
+  wand: P('<path d="M4 20L15 9M14 4v4M12 6h4M19 11v4M17 13h4M19 3v2M18 4h2"/>'),
   ripple: P('<path d="M3 6h7M3 18h18M14 6h7M10 3v6M14 3v6"/><path d="M17 12H7m3-3-3 3 3 3"/>'),
   rippleAll: P('<path d="M3 5h18M3 12h18M3 19h18"/><path d="M15 8.5H8m2-2-2 2 2 2M15 15.5H8m2-2-2 2 2 2"/>'),
   norm: P('<path d="M3 12h3l3-8 4 16 3-8h5"/><path d="M3 4h18M3 20h18" opacity=".45"/>'),

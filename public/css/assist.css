@@ -1,0 +1,56 @@
+/* Textansicht und Helfer im Editor (Transkript, Pausen, Kapitel, Vorschläge) */
+.seg { display: inline-flex; gap: 2px; padding: 3px; border-radius: 10px; background: var(--panel-2); border: 1px solid var(--line); }
+.seg button { height: 26px; padding: 0 11px; border: 0; border-radius: 7px; background: transparent; color: var(--muted); font: 600 12.5px var(--font); cursor: pointer; }
+.seg button.active { background: var(--accent-2); color: #fff; }
+
+/* Die Textansicht liegt über der Zeitachse. Die Zeitachse behält so Größe, Zoom und Scrollposition. */
+#textView { grid-area: 1 / 1 / 3 / 3; z-index: 6; min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--bg); }
+.text-mode .zoomgrp { visibility: hidden; }
+.tv-bar { display: flex; align-items: center; gap: 8px; padding: 8px 16px; border-bottom: 1px solid var(--line); background: var(--bg-2); flex-wrap: wrap; }
+.tv-bar .tv-link { background: none; border: 0; color: var(--accent); font: 12.5px var(--font); cursor: pointer; padding: 4px; }
+#tvInfo { font-size: 12.5px; color: var(--muted); }
+#tvMissing { font-size: 12.5px; color: var(--warn); }
+#tvBody { flex: 1; min-height: 0; overflow-y: auto; padding: 22px max(20px, calc(50% - 430px)) 40vh; font-size: 16px; line-height: 1.75; overscroll-behavior: contain; -webkit-user-select: text; user-select: text; }
+#tvBody ::selection { background: transparent; }
+.tv-turn { display: grid; grid-template-columns: 150px 1fr; gap: 18px; margin-bottom: 14px; }
+.tv-turn p { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.tv-who { -webkit-user-select: none; user-select: none; line-height: 1.4; padding-top: 4px; min-width: 0; }
+.tv-who button { display: block; max-width: 100%; background: none; border: 0; padding: 0 0 0 10px; border-left: 3px solid var(--c); color: var(--c); font: 650 13.5px var(--font); text-align: left; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tv-who button:hover { text-decoration: underline; }
+.tv-who a { font: 11.5px var(--mono); color: var(--muted); padding-left: 13px; cursor: pointer; }
+.w { cursor: pointer; border-radius: 4px; padding: 2px 0; }
+.w:hover { background: var(--panel-2); }
+.w.cur { background: var(--line-2); }
+.w.sel { background: var(--accent-2); color: #fff; border-radius: 0; }
+.w.mut, .w.echo { opacity: .4; }
+.w.mut { text-decoration: line-through; }
+.tv-gap { -webkit-user-select: none; user-select: none; height: 20px; padding: 0 7px; margin: 0 6px 0 2px; border-radius: 10px; border: 1px solid var(--line-2); background: transparent; color: var(--muted); font: 11px var(--mono); cursor: pointer; vertical-align: 1px; }
+.tv-gap:hover { color: var(--text); border-color: var(--accent); }
+.tv-ch { -webkit-user-select: none; user-select: none; display: flex; align-items: baseline; gap: 10px; margin: 26px 0 12px; padding-bottom: 6px; border-bottom: 1px solid var(--line); font-size: 17px; }
+.tv-ch small { font: 12px var(--mono); color: var(--muted); }
+.tv-empty { max-width: 460px; margin: 8vh auto 0; text-align: center; display: flex; flex-direction: column; align-items: center; gap: 12px; line-height: 1.5; font-size: 14px; }
+.tv-empty p { margin: 0 0 6px; }
+#aiJob { gap: 8px; }
+#aiJob button { border: 0; background: none; color: inherit; padding: 0; cursor: pointer; display: grid; }
+#aiJob svg { width: 12px; height: 12px; }
+
+/* Dialoge */
+.as-list { border: 1px solid var(--line); border-radius: 10px; max-height: 40vh; overflow: auto; }
+.as-row { display: flex; align-items: center; gap: 10px; padding: 9px 12px; border-bottom: 1px solid var(--line); font-size: 13.5px; }
+.as-row:last-child { border-bottom: 0; }
+.as-row a { cursor: pointer; }
+.as-cuts { max-height: 55vh; }
+.as-cuts .as-row { align-items: flex-start; }
+.as-cuts .as-row > input { margin-top: 8px; }
+.as-cuts del { color: #ff8a96; }
+.as-meta { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); flex-wrap: wrap; }
+.as-sum { font-weight: 650; }
+.as-busy i { width: 8%; animation: pulse 1.6s infinite; }
+@media (max-width: 760px) {
+  .tv-turn { grid-template-columns: 1fr; gap: 2px; }
+  .tv-who { display: flex; align-items: baseline; gap: 6px; }
+  #tvBody { padding: 14px 14px 40vh; }
+  .tv-bar { padding: 7px 10px; gap: 6px; }
+  #aiBtn span { display: none; }
+  #aiBtn { width: 36px; padding: 0; justify-content: center; }
+}

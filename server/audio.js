@@ -419,7 +419,7 @@ async function pool(items, n, fn, job = null) {
   if (job?.cancelled) throw Object.assign(new Error('Abgebrochen'), { cancelled: true });
 }
 
-module.exports = { EXPORT_WORKERS, CPU_COUNT, EXPORT_CPU, pool, buildMixGraph, buildGraphV2, renderGraph, analyzeLaneV2, analyzeTrack, probeDuration, computePeaks, buildGraph, renderFile, mergeRanges, fxFilters, envFilters, PEAKS_PER_SEC };
+module.exports = { run, EXPORT_WORKERS, CPU_COUNT, EXPORT_CPU, pool, buildMixGraph, buildGraphV2, renderGraph, analyzeLaneV2, analyzeTrack, probeDuration, computePeaks, buildGraph, renderFile, mergeRanges, fxFilters, envFilters, PEAKS_PER_SEC };
 
 // ======================================================================================
 // Schnelle Export-Pipeline (ab 2.10)
