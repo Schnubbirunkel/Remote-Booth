@@ -146,6 +146,9 @@ export function setupAssist(ed) {
 
   // ---------- Textansicht ----------
   const view = $('#textView'), body = $('#tvBody');
+  // Transkripte aus Versionen vor 1.4.2: Zeiten eigener Server und geschätzte Zeiten konnten weit daneben liegen
+  const badTiming = T => !!T && !T.v && (T.approx || T.provider === 'custom');
+  $('#tvOld').onclick = () => openTranscribe();
   function render() {
     if (dirty) build();
     const has = Object.keys(transcripts).length > 0;
@@ -155,6 +158,7 @@ export function setupAssist(ed) {
     $('#tvMissing').classList.toggle('hidden', !has || !missing.length);
     $('#tvMissing').textContent = `Ohne Transkript: ${missing.map(s => s.t.name).join(', ')}`;
     $('#tvApprox').classList.toggle('hidden', !Object.values(transcripts).some(x => x.approx));
+    $('#tvOld').classList.toggle('hidden', !usedSources().some(s => badTiming(transcripts[s.t.id])));
     if (!words.length) {
       els = [];
       body.innerHTML = `<div class="tv-empty"><h2>${has ? 'Kein Text in dieser Bearbeitung' : 'Noch kein Transkript'}</h2>
@@ -387,9 +391,9 @@ export function setupAssist(ed) {
     let lang = ''; try { lang = localStorage.getItem('rb_stt_lang') || ''; } catch { /* privat */ }
     const m = modal(`<h2>Transkribieren</h2><div class="col" style="gap:14px">
       <div class="as-list">${list.map(s => {
-    const T = transcripts[s.t.id], old = T && T.bytes !== s.t.bytes;
+    const T = transcripts[s.t.id], short = T && T.bytes !== s.t.bytes, old = short || badTiming(T);
     return `<div class="as-row"><label class="check grow"><input type="checkbox" data-id="${esc(s.t.id)}" ${s.t.kind === 'rec' && (!T || old) ? 'checked' : ''}><span><b translate="no">${esc(s.t.name)}</b> <span class="muted">${fmtTime(s.dur)}</span></span></label>
-          ${T ? `<span class="badge ${old ? 'warn' : 'ok'}">${old ? 'unvollständig' : 'transkribiert'}</span>` : ''}
+          ${T ? `<span class="badge ${old ? 'warn' : 'ok'}">${short ? 'unvollständig' : old ? 'ungenaue Zeiten' : 'transkribiert'}</span>` : ''}
           ${p.diarize ? `<label class="check muted" title="Für Aufnahmen, in denen mehrere Personen auf einer Spur sprechen"><input type="checkbox" data-multi="${esc(s.t.id)}">mehrere Sprecher</label>` : ''}</div>`;
   }).join('')}</div>
       <label class="field">Sprache<select data-lang>${LANGS.map(([c, n]) => `<option value="${c}" ${c === lang ? 'selected' : ''}>${n}</option>`).join('')}</select></label>

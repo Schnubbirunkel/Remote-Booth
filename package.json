@@ -1,6 +1,6 @@
 {
   "name": "remote-booth",
-  "version": "1.4.1",
+  "version": "1.4.2",
   "description": "Self-hosted remote podcast studio in the browser: separate tracks per guest, editor and export",
   "main": "server/index.js",
   "scripts": {

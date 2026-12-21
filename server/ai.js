@@ -265,6 +265,7 @@ Answer only with JSON: {"cuts":[{"line":12,"quote":"...","type":"false_start","r
       if (language) f.push(/gpt-transcribe/.test(c.model) ? ['languages[]', language] : ['language', language]);
     } else {
       f.push(['response_format', 'verbose_json'], ['timestamp_granularities[]', 'word']);
+      if (c.custom) f.push(['timestamp_granularities[]', 'segment']);
       if (language) f.push(['language', language]);
       // Beispieltext mit Füllwörtern, damit das Modell sie nicht stillschweigend weglässt (sie sollen schneidbar sein)
       const hint = { de: 'Ähm, also, äh, ja, genau, hm.', en: 'Um, so, uh, well, you know, hmm.' }[language];
@@ -272,7 +273,10 @@ Answer only with JSON: {"cuts":[{"line":12,"quote":"...","type":"false_start","r
     }
     const r = await this.request(c, `${c.url}/audio/transcriptions`, { signal, makeBody: form(f) });
     const lang = String(r.language || language || '');
-    if (Array.isArray(r.words) && r.words.length) return { words: withPunctuation(r.words.map(w => ({ s: num(w.start), e: num(w.end), w: String(w.word ?? w.text ?? '').trim() })), r.text), language: lang };
+    // Manche Server (faster-whisper, WhisperX) legen die Wörter in die Abschnitte statt daneben
+    const nested = Array.isArray(r.segments) ? r.segments.flatMap(s => (Array.isArray(s.words) ? s.words : [])) : [];
+    const list = Array.isArray(r.words) && r.words.length ? r.words : nested;
+    if (list.length) return { words: withPunctuation(list.map(w => ({ s: num(w.start), e: num(w.end), w: String(w.word ?? w.text ?? '').trim() })), r.text), text: r.text || list.map(w => String(w.word ?? w.text ?? '').trim()).join(' '), language: lang };
     if (Array.isArray(r.segments) && r.segments.length) return { segments: r.segments.map(s => ({ s: num(s.start), e: num(s.end), text: s.text })), text: r.text, language: lang };
     return { text: r.text || '', language: lang };
   }
@@ -292,31 +296,57 @@ Answer only with JSON: {"cuts":[{"line":12,"quote":"...","type":"false_start","r
       const level = await frameLevels(raw);
       const active = speechFrames(level);
       const regions = speechRegions(active);
-      if (!regions.length) return { words: [], language, provider: c.id, model: c.model, approx: false };
-      const phrases = textOnly(c);
-      const chunks = phrases ? splitPhrases(regions, active) : packChunks(regions, diarize ? Infinity : 600);
+      if (!regions.length) return { words: [], language, provider: c.id, model: c.model, approx: false, v: TIMING };
+      // Eigene Server verhalten sich sehr unterschiedlich: kurze Stücke, damit falsche Zeiten auffallen und begrenzt bleiben
+      let phrases = textOnly(c);
+      const chunks = phrases ? splitPhrases(regions, active) : packChunks(regions, diarize ? Infinity : c.custom ? 60 : 600);
       const total = chunks.reduce((n, k) => n + k.dur, 0);
       let done = 0, lang = '', approx = false;
       const results = new Array(chunks.length);
-      await audio.pool(chunks.map((_, i) => i), phrases ? 4 : 2, async i => {
-        const ch = chunks[i], out = path.join(workDir, `part${i}.flac`), pcm = path.join(workDir, `part${i}.s16`);
+      const ask = async (ch, name) => {
+        const out = path.join(workDir, `${name}.flac`), pcm = path.join(workDir, `${name}.s16`);
         await writePieces(raw, ch.pieces, pcm);
         await audio.run('ffmpeg', ['-v', 'error', '-f', 's16le', '-ar', String(RATE), '-ac', '1', '-i', pcm, '-c:a', 'flac', '-y', out], { job });
         fs.rmSync(pcm, { force: true });
-        const r = await this.recognize(c, out, { language, diarize, signal });
+        const r = await this.recognize(c, out, { language: language || (phrases ? langCode(lang) : ''), diarize, signal });
         fs.rmSync(out, { force: true });
         lang = lang || r.language || '';
-        if (r.words) results[i] = r.words.map(w => ({ s: ch.toSrc(w.s), e: ch.toSrc(w.e, true), w: w.w, spk: w.spk }));
+        return r;
+      };
+      const spread = (ch, segs) => segs.flatMap(g => alignWords(g.text, ch.toSrc(g.s), ch.toSrc(g.e, true), active, level).map(w => ({ ...w, spk: g.spk })));
+      // Ohne brauchbare Zeiten vom Anbieter: das Stück satzweise erkennen und die Wörter am Ton ausrichten
+      const byPhrase = async (ch, i) => {
+        const parts = splitPhrases(ch.pieces.map(p => [p.src, p.src + p.len]), active), words = [];
+        for (const [k, q] of parts.entries()) words.push(...spread(q, [{ s: 0, e: q.dur, text: (await ask(q, `part${i}-${k}`)).text }]));
+        return words;
+      };
+      const one = async i => {
+        const ch = chunks[i];
+        if (phrases) { approx = true; results[i] = await byPhrase(ch, i); }
         else {
-          // Nur Text oder Abschnitte: Wörter anhand der hörbaren Sprache verteilen
-          approx = true;
-          const segs = r.segments?.length ? r.segments : [{ s: 0, e: ch.dur, text: r.text }];
-          results[i] = segs.flatMap(g => spreadWords(g.text, ch.toSrc(g.s), ch.toSrc(g.e, true), active).map(w => ({ ...w, spk: g.spk })));
+          const r = await ask(ch, `part${i}`);
+          const own = () => r.words.map(w => ({ s: ch.toSrc(w.s), e: ch.toSrc(w.e, true), w: w.w, spk: w.spk }));
+          if (r.words?.length) {
+            // Unpassende Zeiten – und bei eigenen Servern immer das erste Stück – am Ton gegenprüfen
+            const fits = plausible(r.words, ch, active);
+            if (fits && !(c.custom && i === 0)) results[i] = own();
+            else {
+              const ref = await byPhrase(ch, i);
+              if (agrees(own(), ref)) results[i] = own();
+              else { results[i] = ref; approx = true; if (i === 0) phrases = true; }
+            }
+          } else if (r.segments?.length && (c.kind === 'mistral' || (r.segments.every(g => g.e - g.s <= 15) && plausible(r.segments, ch, active)))) {
+            approx = true; results[i] = spread(ch, r.segments);
+          } else if (!r.segments?.length && !String(r.text || '').trim()) results[i] = [];
+          else { approx = true; phrases = true; results[i] = await byPhrase(ch, i); } // liefert keine brauchbaren Zeiten
         }
         done += ch.dur;
         onProgress(0.08 + 0.92 * done / total);
-      }, job);
-      return { words: tidy(results.flat()), language: lang, provider: c.id, model: c.model, approx };
+      };
+      // Das erste Stück zeigt, was der Anbieter liefert, erst danach parallel weiter
+      await one(0);
+      await audio.pool(chunks.map((_, i) => i).slice(1), phrases ? 4 : 2, one, job);
+      return { words: tidy(results.flat()), language: lang, provider: c.id, model: c.model, approx, v: TIMING };
     } catch (e) {
       throw signal?.aborted ? cancelled() : e;
     } finally {
@@ -331,6 +361,7 @@ const wait = (ms, signal) => new Promise((res, rej) => {
   const t = setTimeout(() => { signal?.removeEventListener('abort', stop); res(); }, ms);
   signal?.addEventListener('abort', stop, { once: true });
 });
+const TIMING = 2; // Stand der Zeitzuordnung; Transkripte ohne diese Angabe können falsche Wortzeiten haben
 const textOnly = c => c.kind === 'openai' && /gpt-.*transcribe/.test(c.model);
 
 function parseJson(text) {
@@ -401,25 +432,58 @@ function packChunks(regions, max) {
   if (cur.length) out.push(makeChunk(cur));
   return out;
 }
-// Für Modelle ohne Zeitstempel: kurze Sätze an Sprechpausen trennen (höchstens 14 s), damit die Wortzeiten eng bleiben
-function splitPhrases(regions, on, max = 14) {
+// Für Modelle ohne Zeitstempel: kurze Sätze an Sprechpausen trennen, damit die Wortzeiten eng bleiben
+function splitPhrases(regions, on, want = 7, max = 14) {
   const out = [];
   const cut = (a, b) => {
-    if (b - a <= max) return void out.push(makeChunk([[a, b]]));
-    let best = null, i0 = Math.round((a + 1.5) * 100);
-    const i1 = Math.round((b - 1.5) * 100);
+    if (b - a <= want) return void out.push(makeChunk([[a, b]]));
+    let best = null, i0 = Math.round((a + 1.2) * 100);
+    const i1 = Math.round((b - 1.2) * 100);
     while (i0 < i1) {
       if (on[i0]) { i0++; continue; }
       let j = i0; while (j < i1 && !on[j]) j++;
       if (!best || j - i0 > best[1] - best[0]) best = [i0, j];
       i0 = j;
     }
+    // Ohne echte Pause lieber etwas länger lassen als mitten im Wort trennen
+    if (b - a <= max && (!best || best[1] - best[0] < 12)) return void out.push(makeChunk([[a, b]]));
     const t = best ? (best[0] + best[1]) / 200 : (a + b) / 2;
     cut(a, t); cut(t, b);
   };
   for (const [a, b] of regions) cut(a, b);
   return out;
 }
+// Passen die gelieferten Zeiten (Wörter oder Abschnitte) zum gesendeten Stück? Manche Server melden Nullen,
+// eine andere Zeitbasis oder Zeiten ohne die von ihnen übersprungenen Pausen.
+function plausible(list, ch, on) {
+  if (!list.length) return false;
+  const end = ch.dur;
+  let last = 0, real = 0, back = 0, prev = -1, heard = 0;
+  for (const x of list) {
+    if (x.e > x.s) real++;
+    if (x.s < prev - 0.5) back++;
+    prev = x.s; last = Math.max(last, x.e);
+    const a = Math.round(ch.toSrc(x.s) * 100), b = Math.max(a + 1, Math.round(ch.toSrc(x.e, true) * 100));
+    for (let i = a; i < b; i++) if (on[i]) { heard++; break; }
+  }
+  if (last > end + 1.5 || real < list.length * 0.7 || back > list.length * 0.05 || heard < list.length * 0.8) return false;
+  // Der letzte hörbare Laut und das letzte Wort müssen etwa zusammenfallen
+  return last > end - Math.max(2.5, Math.min(10, end * 0.06));
+}
+// Vergleicht gelieferte Wortzeiten mit den am Ton ausgerichteten; Anfang und Ende getrennt, damit auch ein Weglaufen auffällt
+function agrees(words, ref) {
+  const diff = [];
+  let k = 0;
+  for (const w of words) {
+    const n = norm(w.w);
+    if (n) for (let j = k; j < Math.min(ref.length, k + 8); j++) if (norm(ref[j].w) === n) { diff.push(Math.abs(w.s + w.e - ref[j].s - ref[j].e) / 2); k = j + 1; break; }
+  }
+  if (diff.length < Math.min(3, words.length)) return false;
+  const mid = l => [...l].sort((a, b) => a - b)[l.length >> 1], third = Math.ceil(diff.length / 3);
+  return Math.max(mid(diff.slice(0, third)), mid(diff.slice(-third))) < 0.4;
+}
+const LANG_NAMES = { german: 'de', english: 'en', french: 'fr', spanish: 'es', italian: 'it', dutch: 'nl', polish: 'pl', portuguese: 'pt', turkish: 'tr' };
+const langCode = l => { const x = String(l || '').toLowerCase(); return LANG_NAMES[x] || (/^[a-z]{2}$/.test(x) ? x : ''); };
 async function writePieces(raw, pieces, out) {
   const fh = await fs.promises.open(raw, 'r'), w = await fs.promises.open(out, 'w');
   try {
@@ -446,22 +510,51 @@ function withPunctuation(words, text) {
     return w;
   });
 }
-// Text ohne Wortzeiten auf die hörbaren Stellen zwischen a und b verteilen (längere Wörter dauern länger)
-function spreadWords(text, a, b, on) {
-  const words = String(text || '').split(/\s+/).filter(Boolean);
-  if (!words.length || b <= a) return [];
-  const frames = [];
-  for (let i = Math.floor(a * 100); i < Math.min(on.length, Math.ceil(b * 100)); i++) if (on[i]) frames.push(i);
-  if (frames.length < words.length * 3) { frames.length = 0; for (let i = Math.floor(a * 100); i < Math.ceil(b * 100); i++) frames.push(i); }
-  const weight = words.map(w => 1.5 + norm(w).length + (/[.!?,;:]$/.test(w) ? 0.5 : 0));
+// Text ohne Wortzeiten am Ton ausrichten: Längere Wörter dauern länger, Wortgrenzen liegen bevorzugt in Pausen
+// (vor allem nach Satzzeichen) und an leisen Stellen. Gesucht ist die günstigste Aufteilung (dynamische Programmierung).
+function alignWords(text, a, b, on, level) {
+  const words = String(text || '').split(/\s+/).filter(Boolean), n = words.length;
+  if (!n || b <= a) return [];
+  const i0 = Math.max(0, Math.floor(a * 100)), i1 = Math.min(on.length, Math.ceil(b * 100));
+  let fr = [];
+  for (let i = i0; i < i1; i++) if (on[i]) fr.push(i);
+  if (fr.length < n * 4) { fr = []; for (let i = i0; i < Math.max(i1, i0 + n * 4); i++) fr.push(i); }
+  const F = fr.length;
+  const weight = words.map(w => 1.5 + (/^\p{N}+$/u.test(norm(w)) ? norm(w).length * 4 : norm(w).length));
   const sum = weight.reduce((x, y) => x + y, 0);
-  let acc = 0;
-  return words.map((w, i) => {
-    const f0 = frames[Math.min(frames.length - 1, Math.round(acc / sum * frames.length))];
-    acc += weight[i];
-    const f1 = frames[Math.max(0, Math.min(frames.length, Math.round(acc / sum * frames.length)) - 1)];
-    return { s: f0 / 100, e: Math.max(f0 + 3, f1 + 1) / 100, w };
-  });
+  // Wie gut eignet sich Stelle f als Wortgrenze? (kleiner = besser)
+  const gap = new Float32Array(F + 1), dip = new Float32Array(F + 1);
+  for (let f = 1; f < F; f++) {
+    gap[f] = Math.min(3, Math.max(0, fr[f] - fr[f - 1] - 5) / 10);
+    let hi = -100;
+    for (let k = Math.max(0, f - 12); k < Math.min(F, f + 12); k++) hi = Math.max(hi, level[fr[k]] ?? -100);
+    dip[f] = Math.min(1, Math.max(0, hi - (level[fr[f]] ?? -100)) / 25);
+  }
+  const reach = Math.max(80, Math.round(F * 0.2));
+  let cost = new Map([[0, 0]]), acc = 0;
+  const from = [];
+  for (let k = 0; k < n; k++) {
+    acc += weight[k];
+    const exp = weight[k] / sum * F, mid = Math.round(acc / sum * F), next = new Map(), back = new Map();
+    const pause = /[.!?;:,…–-]$/.test(words[k]);
+    const lo = k === n - 1 ? F : Math.max(k * 3 + 3, mid - reach), hi = k === n - 1 ? F : Math.min(F - (n - 1 - k) * 3, mid + reach);
+    for (let f = lo; f <= hi; f++) {
+      const edge = f === F ? 0 : (pause ? 0.5 : 0) - gap[f] * (pause ? 1.5 : 1) - dip[f] * 0.5;
+      let best = Infinity, at = -1;
+      for (const [g, c] of cost) {
+        const d = f - g;
+        if (d < 3) continue;
+        const x = Math.log(d / exp), v = c + x * x * 2;
+        if (v < best) { best = v; at = g; }
+      }
+      if (at >= 0) { next.set(f, best + edge); back.set(f, at); }
+    }
+    cost = next; from.push(back);
+  }
+  if (!cost.has(F)) return [];
+  const cut = [F];
+  for (let k = n - 1; k >= 0; k--) cut.unshift(from[k].get(cut[0]));
+  return words.map((w, k) => ({ s: fr[cut[k]] / 100, e: (fr[cut[k + 1] - 1] + 1) / 100, w }));
 }
 // Sortieren, Überschneidungen beseitigen, kompakt speichern: [start, ende, wort, sprecher?]
 function tidy(words) {
