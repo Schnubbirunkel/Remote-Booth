@@ -76,7 +76,10 @@ async function load() {
         <div class="tracks">${rec.map(t => {
           const done = t.ended && t.nextSeq >= (t.totalChunks || 0);
           return `<a class="badge ${done ? 'ok' : 'warn'}" href="/api/sessions/${esc(s.id)}/tracks/${esc(t.id)}/audio?download" title="Rohspur herunterladen">${icon.download.replace('<svg', '<svg width="12" height="12"')}<span translate="no">${esc(t.name)}</span> · ${fmtBytes(t.bytes)}${done ? '' : ' · Upload läuft'}</a>`;
-        }).join('') || '<span class="muted" style="font-size:12px">Keine Spuren</span>'}</div>
+        }).join('') || '<span class="muted" style="font-size:12px">Keine Spuren</span>'}${(s.videos || []).map(v => {
+          const up = v.ended && v.nextSeq >= (v.totalChunks || 0);
+          return `<a class="badge ${v.ready ? 'ok' : 'warn'}" href="/api/sessions/${esc(s.id)}/videos/${esc(v.id)}/file?download" title="Video herunterladen">${icon.cam.replace('<svg', '<svg width="12" height="12"')}<span translate="no">${esc(v.name)}</span> · ${v.height}p · ${fmtBytes(v.size || v.bytes)}${v.ready ? '' : v.error ? ' · Rohdatei' : up ? ' · wird vorbereitet' : ' · Upload läuft'}</a>`;
+        }).join('')}</div>
       </div>
       <div class="row">
         <a class="btn" href="/edit/${esc(s.id)}">${icon.scissors}Bearbeiten</a>

@@ -119,6 +119,13 @@ class Store {
     this._writeJson(this.roomsFile, this.rooms);
     return r;
   }
+  setRoomVideo(id, video) {
+    const r = this.getRoom(id);
+    if (!r) return null;
+    r.video = video;
+    this._writeJson(this.roomsFile, this.rooms);
+    return r;
+  }
   deleteRoom(id) {
     this.rooms = this.rooms.filter(r => r.id !== id);
     this._writeJson(this.roomsFile, this.rooms);

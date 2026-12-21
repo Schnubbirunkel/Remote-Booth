@@ -31,6 +31,7 @@ function runWorker(kind, args, job, onProgress) {
   });
 }
 const audio = require('./audio');
+const Video = require('./video');
 
 const PORT = parseInt(process.env.PORT || '8080', 10);
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, '..', 'data');
@@ -191,7 +192,7 @@ const MIME = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
   '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon',
   '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.m4a': 'audio/mp4', '.ogg': 'audio/ogg', '.flac': 'audio/flac',
-  '.webm': 'audio/webm', '.aac': 'audio/aac', '.webmanifest': 'application/manifest+json',
+  '.webm': 'audio/webm', '.mp4': 'video/mp4', '.aac': 'audio/aac', '.webmanifest': 'application/manifest+json',
 };
 
 function send(res, code, body, headers = {}) {
@@ -320,6 +321,9 @@ function canWriteSession(req, s) {
 function publicSession(s) {
   return { ...s, live: !!(rooms.get(s.roomId)?.recording?.sessionId === s.id) };
 }
+
+// ---------- Optionale Videospuren ----------
+const video = Video.create({ store, audio, send, readBody, readJson, sendFile, safeName, isLive: s => rooms.get(s.roomId)?.recording?.sessionId === s.id });
 
 // ---------- Export-Jobs ----------
 const jobs = new Map(); // sessionId -> {state, progress, step, error}
@@ -666,7 +670,7 @@ async function api(req, res, url) {
     const r = store.getRoom(p[1]);
     if (!r) return send(res, 404, { error: 'Raum nicht gefunden' });
     const live = rooms.get(r.id);
-    return send(res, 200, { id: r.id, name: r.name, peers: live ? live.clients.size : 0 });
+    return send(res, 200, { id: r.id, name: r.name, peers: live ? live.clients.size : 0, video: Video.roomVideo(r.video) });
   }
 
   // ---- Dateien im Chat (Gast-fähig: wer den Raumlink hat, darf teilen und herunterladen) ----
@@ -730,6 +734,12 @@ async function api(req, res, url) {
   }
 
   // ---- Upload durch Teilnehmer (Gast-fähig) ----
+  if (p[0] === 'sessions' && p[1] && p[2] === 'videos' && m === 'POST') {
+    const s = store.getSession(p[1]);
+    if (!s) return send(res, 404, { error: 'Session nicht gefunden' });
+    if (!canWriteSession(req, s)) return send(res, 403, { error: 'Kein Zugriff' });
+    return video.upload(req, res, url, s, p);
+  }
   if (p[0] === 'sessions' && p[1] && p[2] === 'tracks') {
     const s = store.getSession(p[1]);
     if (!s) return send(res, 404, { error: 'Session nicht gefunden' });
@@ -776,6 +786,7 @@ async function api(req, res, url) {
       t.totalChunks = +b.totalChunks || t.nextSeq;
       t.duration = +b.duration || null;
       store.saveSession(s);
+      video.check(s); // eigenes Video wartet evtl. auf den Ton
       return send(res, 200, { ok: true, complete: t.nextSeq >= t.totalChunks });
     }
   }
@@ -832,7 +843,17 @@ async function api(req, res, url) {
       return send(res, 200, store.listRooms().map(r => ({ ...r, peers: rooms.get(r.id)?.clients.size || 0 })));
     }
     if (!p[1] && m === 'POST') { const b = await readJson(req); return send(res, 200, store.createRoom(b.name)); }
-    if (p[1] && m === 'PATCH') { const b = await readJson(req); return send(res, 200, store.renameRoom(p[1], b.name) || {}); }
+    if (p[1] && m === 'PATCH') {
+      const b = await readJson(req);
+      if (b.video) {
+        const v = Video.roomVideo(b.video);
+        if (!store.setRoomVideo(p[1], v)) return send(res, 404, { error: 'Raum nicht gefunden' });
+        const live = rooms.get(p[1]);
+        if (live) broadcast(live, { type: 'room-video', video: v });
+        if (b.name == null) return send(res, 200, store.getRoom(p[1]));
+      }
+      return send(res, 200, store.renameRoom(p[1], b.name) || {});
+    }
     if (p[1] && m === 'DELETE') {
       store.deleteRoom(p[1]);
       fs.rmSync(path.join(DATA_DIR, 'chatfiles', String(p[1]).replace(/[^\w-]/g, '')), { recursive: true, force: true });
@@ -884,6 +905,8 @@ async function api(req, res, url) {
       return send(res, 200, { ok: true });
     }
     if (!p[2] && m === 'DELETE') { store.deleteSession(s.id); return send(res, 200, { ok: true }); }
+
+    if (p[2] === 'videos' && p[3]) return video.admin(req, res, url, s, p);
 
     if (p[2] === 'tracks' && p[3]) {
       const t = s.tracks.find(x => x.id === p[3]);
@@ -1144,7 +1167,7 @@ function onConnection(ws, r, url) {
   ws.send(JSON.stringify({
     type: 'welcome', you: clientId, room: { id: r.id, name: r.name },
     peers: [...room.clients].filter(([id]) => id !== clientId).map(([id, c]) => ({ clientId: id, name: c.name, status: c.status })),
-    recording: room.recording, serverTime: Date.now(), history: room.history || [],
+    recording: room.recording, serverTime: Date.now(), history: room.history || [], video: Video.roomVideo(store.getRoom(r.id)?.video),
   }));
   broadcast(room, { type: 'peer-joined', clientId, name }, clientId);
 
@@ -1178,7 +1201,10 @@ function onConnection(ws, r, url) {
       case 'rec-start': {
         if (room.recording) { ws.send(JSON.stringify({ type: 'rec-start', ...room.recording })); break; }
         const s = store.createSession(r);
-        room.recording = { sessionId: s.id, startAt: s.startAt, by: name };
+        const rv = Video.roomVideo(store.getRoom(r.id)?.video);
+        s.video = rv.on ? rv : null;
+        store.saveSession(s);
+        room.recording = { sessionId: s.id, startAt: s.startAt, by: name, video: s.video };
         broadcast(room, { type: 'rec-start', ...room.recording });
         break;
       }
@@ -1192,7 +1218,7 @@ function onConnection(ws, r, url) {
         if (room.recording) {
           if (room.recording.sessionId !== msg.sessionId) ws.send(JSON.stringify({ type: 'rec-start', ...room.recording }));
         } else if (s && s.roomId === r.id && !s.stoppedAt) {
-          room.recording = { sessionId: s.id, startAt: s.startAt, by: name };
+          room.recording = { sessionId: s.id, startAt: s.startAt, by: name, video: s.video || null };
           broadcast(room, { type: 'rec-start', ...room.recording });
         } else {
           ws.send(JSON.stringify({ type: 'rec-stop', sessionId: msg.sessionId, by: 'System' }));

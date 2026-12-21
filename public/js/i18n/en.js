@@ -4,6 +4,29 @@
 // To add a language: copy this file to <code>.js, translate the values and register it in ../i18n.js (LANGS).
 export default {
   exact: {
+    // ---------- Video recording ----------
+    'Video mit aufnehmen (gilt für alle im Raum)': 'Record video too (applies to everyone in the room)',
+    'Auflösung der Aufnahme': 'Recording resolution',
+    'Videoqualität': 'Video quality',
+    'Standard': 'Standard',
+    'Hoch': 'High',
+    'Maximal': 'Maximum',
+    'Hardware-Encoder wird geprüft …': 'Checking hardware encoder …',
+    'Dieser Browser bietet hier keinen Hardware-Encoder für H.264 an. Von dir wird nur der Ton aufgenommen. Am besten klappt es mit aktuellem Chrome, Edge oder Safari und eingeschalteter Hardwarebeschleunigung.': 'This browser offers no H.264 hardware encoder on this device. Only your audio will be recorded. It works best in a current Chrome, Edge or Safari with hardware acceleration turned on.',
+    'In diesem Raum wird dein Kamerabild mit aufgenommen.': 'Your camera is recorded in this room.',
+    'Diese Werte gelten für das Bild im Call.': 'These values apply to the picture in the call.',
+    'Deine Kamera wird mit aufgenommen.': 'Your camera is being recorded too.',
+    'Dein Gerät hat keinen Hardware-Encoder für Video – von dir wird nur der Ton aufgenommen.': 'Your device has no hardware video encoder – only your audio is recorded.',
+    'Der Host hat die Videoaufnahme eingeschaltet.': 'The host turned video recording on.',
+    'Der Host hat die Videoaufnahme ausgeschaltet.': 'The host turned video recording off.',
+    'Browser-Speicher fast voll – Videoaufnahme beendet, der Ton läuft weiter.': 'Browser storage almost full – video recording stopped, audio continues.',
+    'Videoaufnahme abgebrochen – der Ton läuft weiter.': 'Video recording aborted – audio continues.',
+    'Video wird aufgenommen': 'recording video',
+    'nur Ton (kein Hardware-Encoder)': 'audio only (no hardware encoder)',
+    'Video herunterladen': 'Download video',
+    'wird vorbereitet': 'being prepared',
+    'Rohdatei': 'raw file',
+
     // ---------- General ----------
     'Deutsch': 'Deutsch',
     'Remote Booth': 'Remote Booth',
@@ -241,6 +264,7 @@ export default {
     'Originalauflösung': 'Original resolution',
     'Höhere Werte brauchen mehr Upload und Rechenleistung. Für Folien und Text reichen 15 fps, für Videos und Spiele 30–60 fps.': 'Higher values need more upload bandwidth and processing power. 15 fps is enough for slides and text, 30–60 fps for videos and games.',
     'Kamera liefert gerade:': 'Camera currently delivers:',
+    '. Diese Werte gelten für das Bild im Call.': '. These values apply to the picture in the call.',
     '. Das Video wird nicht aufgenommen, höhere Werte verbessern nur das Bild im Call.': '. The video is not recorded; higher values only improve the picture in the call.',
     'Mikrofon und Audiofilter lassen sich während einer Aufnahme nicht ändern.': 'Microphone and audio filters cannot be changed during a recording.',
     'Gerät konnte nicht gewechselt werden:': 'Could not switch device:',
@@ -626,6 +650,10 @@ export default {
   },
 
   patterns: {
+    'Dieses Gerät encodiert per Hardware bis {n} ✓': 'This device encodes in hardware up to {n} ✓',
+    'Aufgenommen wird hier mit {n}.': 'Recording here at {n}.',
+    'Ungefähr {#n} GB pro Person und Stunde. Jede Kamera wird auf dem Gerät der Person encodiert und danach hochgeladen.': 'About {#n} GB per person and hour. Each camera is encoded on that person’s device and then uploaded.',
+    'Video-Upload {#n}%': 'Video upload {#n}%',
     'Gespeichert unter {p} – Klick lädt herunter': 'Saved in {p} – click to download',
     '{name} (du)': '{name} (you)',
     'Mikrofon {#n}': 'Microphone {#n}',

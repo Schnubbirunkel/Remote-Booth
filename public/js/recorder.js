@@ -124,8 +124,12 @@ const safe = s => String(s).replace(/[^\w\-äöüÄÖÜß ]+/g, '').trim().repla
 // Lädt alle lokal gespeicherten, noch nicht vollständig übertragenen Spuren hoch.
 // Läuft nach einem Neuladen der Seite automatisch weiter.
 export class Uploader extends EventTarget {
-  constructor() {
+  // kind: 'audio' oder 'video' – getrennte Warteschlangen, damit große Videos die Tonspuren nie aufhalten.
+  // gentle(): true → Pausen zwischen den Häppchen, lässt dem laufenden Call Bandbreite
+  constructor({ kind = 'audio', gentle = () => false } = {}) {
     super();
+    this.kind = kind;
+    this.gentle = gentle;
     this.busy = false;
     this.again = false;
     this.progress = {}; // trackId -> {sent, total, ended, finalized, error}
@@ -141,7 +145,7 @@ export class Uploader extends EventTarget {
       let tracks = [];
       try { tracks = await idb.allTracks(); } catch (e) { console.warn(e); }
       for (const t of tracks) {
-        if (t.finalized || t.orphan) continue;
+        if (t.finalized || t.orphan || (t.kind || 'audio') !== this.kind) continue;
         try { await this._uploadTrack(t); }
         catch (e) {
           this.progress[t.trackId] = { ...(this.progress[t.trackId] || {}), error: e.message };
@@ -162,11 +166,12 @@ export class Uploader extends EventTarget {
     return data;
   }
   async _uploadTrack(t) {
-    const base = `/api/sessions/${encodeURIComponent(t.sessionId)}/tracks`;
+    const base = `/api/sessions/${encodeURIComponent(t.sessionId)}/${this.kind === 'video' ? 'videos' : 'tracks'}`;
     if (!t.registered) {
       const r = await this._req(base, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ trackId: t.trackId, name: t.name, clientId: t.clientId, startServerTime: t.startServerTime, sampleRate: t.sampleRate, bitrate: t.bitrate }),
+        body: JSON.stringify({ trackId: t.trackId, name: t.name, clientId: t.clientId, startServerTime: t.startServerTime, sampleRate: t.sampleRate, bitrate: t.bitrate,
+          ...(this.kind === 'video' ? { width: t.width, height: t.height, audioTrack: t.audioTrack } : {}) }),
       }, t.roomId);
       t = await idb.updateTrack(t.trackId, { registered: true, uploadedNext: r.next });
     }
@@ -182,17 +187,20 @@ export class Uploader extends EventTarget {
           }, t.roomId);
           await idb.updateTrack(t.trackId, { finalized: true });
           this.progress[t.trackId] = { sent: next, total: cur.chunks, ended: true, finalized: true };
+          if (this.kind === 'video') await idb.deleteTrack(t.trackId); // mehrere GB: lokale Kopie nach vollständigem Upload freigeben
           this._emit();
         }
         return;
       }
       const ch = await idb.getChunk(t.trackId, next);
       if (!ch) { next++; continue; }
+      const t0 = performance.now();
       const r = await this._req(`${base}/${t.trackId}/chunk?seq=${next}`, { method: 'POST', body: ch.data }, t.roomId);
       next = r.next;
       await idb.updateTrack(t.trackId, { uploadedNext: next });
       this.progress[t.trackId] = { sent: next, total: cur.chunks, ended: cur.ended, finalized: false };
       this._emit();
+      if (this.gentle()) await new Promise(r => setTimeout(r, Math.min(10000, performance.now() - t0)));
     }
   }
   _emit() { this.dispatchEvent(new Event('progress')); }

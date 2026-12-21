@@ -2,6 +2,7 @@
 // frei verschiebbare/skalierbare Videokacheln, Chat, Backups.
 import { $, $$, esc, api, toast, fmtTime, fmtBytes, clientId, modal, confirmDialog, copyText, downloadBlob, icon, logoHtml } from './common.js';
 import { TrackRecorder, Uploader } from './recorder.js';
+import { VideoRecorder, probeVideo, gbPerHour, resLabel, VIDEO_RES, VIDEO_QUALITY } from './video-recorder.js';
 import * as idb from './idb.js';
 import { locale } from './i18n.js';
 
@@ -21,6 +22,11 @@ let clockOffset = 0, bestRtt = Infinity;
 const peers = new Map(); // clientId -> Peer
 let rec = null, recSession = null;
 const uploader = new Uploader();
+// Optionale Videoaufnahme: Einstellung gilt für den ganzen Raum und wird vom Host festgelegt
+const videoUploader = new Uploader({ kind: 'video', gentle: () => !!rec });
+let roomVideo = { on: false, res: 1080, q: 'high' };
+let hwHeights = null; // Auflösungen, die dieses Gerät per Hardware encodieren kann (null = noch nicht geprüft)
+let vrec = null, vrecTries = 0, vrecFailed = '', lastVideoId = null;
 let mctx = null; // AudioContext für Pegelanzeigen
 
 const serverNow = (local = Date.now()) => local + clockOffset;
@@ -52,6 +58,9 @@ async function init() {
   if (!window.isSecureContext) {
     toast('Mikrofon/Kamera brauchen HTTPS (oder localhost). Siehe Anleitung.', { error: true, ms: 15000 });
   }
+  if (roomInfo.video) roomVideo = roomInfo.video;
+  renderVideoRec();
+  await checkHw();
   setupBackupButton();
   for (const id of ['optEc', 'optNs', 'optAgc']) $('#' + id).onchange = () => { readLobbyPrefs(); startPreview(); };
   $('#micSel').onchange = () => { prefs.mic = $('#micSel').value; savePrefs(); startPreview(); };
@@ -60,6 +69,7 @@ async function init() {
   $('#nameIn').addEventListener('keydown', e => { if (e.key === 'Enter') join(); });
   await startPreview();
   uploader.kick(); // evtl. Reste aus früheren Sitzungen hochladen
+  videoUploader.kick();
 }
 
 function readLobbyPrefs() {
@@ -83,7 +93,7 @@ const VRES = { 480: [854, 1.2e6], 720: [1280, 2.5e6], 1080: [1920, 5e6], 1440: [
 const effRes = () => (prefs.eco ? Math.min(720, +prefs.vres || 720) : (+prefs.vres || 1080));
 const effFps = () => (prefs.eco ? Math.min(24, +prefs.vfps || 24) : (+prefs.vfps || 30));
 function videoConstraints() {
-  const h = effRes(), w = (VRES[h] || VRES[1080])[0];
+  const h = Math.max(effRes(), recRes()), w = (VRES[h] || VRES[1080])[0]; // Aufnahme darf schärfer sein als der Call
   return {
     deviceId: prefs.cam && prefs.cam !== 'none' ? { exact: prefs.cam } : undefined,
     width: { ideal: w }, height: { ideal: h }, frameRate: { ideal: effFps(), max: effFps() },
@@ -124,7 +134,9 @@ async function tuneVideoSender(sender) {
     if (!prm.encodings || !prm.encodings.length) return;
     prm.encodings[0].maxBitrate = videoMaxBitrate();
     prm.encodings[0].maxFramerate = +prefs.vfps || 30;
-    prm.encodings[0].scaleResolutionDownBy = 1;
+    const cap = sender.track.getSettings?.() || {};
+    // Kamera läuft für die Aufnahme evtl. höher aufgelöst → für den Call wieder verkleinern
+    prm.encodings[0].scaleResolutionDownBy = recRes() > effRes() && cap.height ? Math.max(1, Math.min(cap.width, cap.height) / effRes()) : 1;
     prm.degradationPreference = 'maintain-resolution'; // lieber weniger fps als unscharf
     await sender.setParameters(prm);
   } catch (e) { console.warn('Video-Parameter', e); }
@@ -331,7 +343,7 @@ function buildStudioChrome() {
   $('#sideClose').innerHTML = icon.x;
   $('#sideClose').onclick = () => { $('#side').classList.add('closed'); setTimeout(() => layoutTiles(false), 0); };
   window.addEventListener('beforeunload', e => {
-    if (rec || Object.values(uploader.progress).some(p => !p.finalized)) { e.preventDefault(); e.returnValue = ''; }
+    if (rec || [uploader, videoUploader].some(u => Object.values(u.progress).some(p => !p.finalized))) { e.preventDefault(); e.returnValue = ''; }
   });
   document.addEventListener('keydown', e => {
     if (e.target.closest('input, textarea, select') || e.ctrlKey || e.metaKey || e.altKey) return;
@@ -339,7 +351,7 @@ function buildStudioChrome() {
     else if (e.key === 'v' || e.key === 'V') toggleCam();
     else if (e.key === 'k' || e.key === 'K') setMarker();
   });
-  uploader.addEventListener('progress', () => { renderUploadBadge(); sendStatusSoon(); refreshBackupsSoon(); });
+  for (const u of [uploader, videoUploader]) u.addEventListener('progress', () => { renderUploadBadge(); sendStatusSoon(); refreshBackupsSoon(); });
 }
 
 // ---------------- WebSocket ----------------
@@ -382,6 +394,7 @@ async function onWsMessage(m) {
       peers.clear();
       for (const p of m.peers) createPeer(p.clientId, p.name, p.status, true);
       if (Array.isArray(m.history)) { $('#chatLog').innerHTML = ''; seenFiles.clear(); m.history.forEach(h => addChat(h, true)); }
+      if (m.video) setRoomVideo(m.video);
       sendStatus();
       // Aufnahme-Zustand abgleichen (z. B. nach Verbindungsabbruch)
       if (m.recording) onRecStart(m.recording);
@@ -412,6 +425,7 @@ async function onWsMessage(m) {
     case 'chat': addChat(m); break;
     case 'rec-start': onRecStart(m); break;
     case 'rec-stop': if (recSession && m.sessionId === recSession.sessionId) { toast(`Aufnahme beendet${m.by ? ' von ' + m.by : ''}`); stopLocal(); } break;
+    case 'room-video': setRoomVideo(m.video, true); break;
     case 'marker': toast(`🚩 Marker bei ${fmtTime(m.t)}${m.by ? ' (' + m.by + ')' : ''}`); break;
     default: break;
   }
@@ -849,6 +863,7 @@ async function toggleCam() {
       if (prefs.cam === 'none') { prefs.cam = ''; savePrefs(); }
     } catch (e) { toast('Kamera nicht verfügbar: ' + e.message, { error: true }); }
   }
+  syncVideoRec();
   renderMicCam(); updateLocalTile(); sendStatus();
 }
 
@@ -869,7 +884,8 @@ async function openSettings() {
       <div class="muted" style="font-size:12px;margin-top:-6px">Höhere Werte brauchen mehr Upload und Rechenleistung. Für Folien und Text reichen 15 fps, für Videos und Spiele 30–60 fps.</div>
       <label class="check"><span class="switch"><input type="checkbox" data-mirror ${prefs.mirror ? 'checked' : ''}><span></span></span>Eigenes Kamerabild spiegeln</label>
       <label class="check"><span class="switch"><input type="checkbox" data-eco ${prefs.eco ? 'checked' : ''}><span></span></span>Energiesparmodus (Video max. 720p / 24 fps, Bildschirm max. 1080p / 15 fps – schont den Akku)</label>
-      <div class="muted" style="font-size:12px">Kamera liefert gerade: <b>${esc(camInfo() || '–')}</b>. Das Video wird nicht aufgenommen, höhere Werte verbessern nur das Bild im Call.</div>
+      <div class="muted" style="font-size:12px">Kamera liefert gerade: <b>${esc(camInfo() || '–')}</b>. ${roomVideo.on ? 'Diese Werte gelten für das Bild im Call.' : 'Das Video wird nicht aufgenommen, höhere Werte verbessern nur das Bild im Call.'}</div>
+      <div class="col hidden" style="gap:10px" data-vrec></div>
       <div class="row wrap" style="gap:16px">
         <label class="check"><span class="switch"><input type="checkbox" data-o="ec" ${prefs.ec ? 'checked' : ''} ${rec ? 'disabled' : ''}><span></span></span>Echounterdrückung</label>
         <label class="check"><span class="switch"><input type="checkbox" data-o="ns" ${prefs.ns ? 'checked' : ''} ${rec ? 'disabled' : ''}><span></span></span>Rauschfilter</label>
@@ -878,6 +894,7 @@ async function openSettings() {
       ${rec ? '<div class="hint">Mikrofon und Audiofilter lassen sich während einer Aufnahme nicht ändern.</div>' : ''}
       <div class="row" style="justify-content:flex-end"><span class="muted grow" style="font-size:12px">Version ${esc(config.version || '?')}</span><button class="btn" data-x>Abbrechen</button><button class="btn primary" data-ok>Übernehmen</button></div>
     </div>`);
+  renderVideoRec();
   await fillDevices();
   $('[data-x]', m).onclick = () => m.close();
   $('[data-ok]', m).onclick = async () => {
@@ -918,6 +935,7 @@ async function openSettings() {
           localStream.addTrack(track);
         }
         for (const p of peers.values()) await p.setVideoTrack(track);
+        syncVideoRec();
       } else if (qualityChanged) {
         await applyVideoQuality();
       }
@@ -933,7 +951,7 @@ let statusTimer = null;
 function sendStatusSoon() { clearTimeout(statusTimer); statusTimer = setTimeout(sendStatus, 400); }
 function sendStatus() {
   const up = myUploadText();
-  wsSend({ type: 'status', status: { mic: micOn(), cam: camOn(), rec: !!rec, upload: up?.text || '', uploadOk: !!up?.ok,
+  wsSend({ type: 'status', status: { mic: micOn(), cam: camOn(), rec: !!rec, video: vrec ? 'rec' : vrecBlocked() ? 'nohw' : '', upload: up?.text || '', uploadOk: !!up?.ok,
     camStream: localStream?.id || '', screen: screenStream ? screenStream.id : '' } });
   updateLocalTile();
   renderPeople();
@@ -943,6 +961,8 @@ function myUploadText() {
   // Zustand der eigenen (neuesten) Spur
   const id = rec?.trackId || lastTrackId;
   if (!id) return null;
+  const vp = !rec && lastVideoId && videoUploader.progress[lastVideoId];
+  if (vp && !vp.finalized && uploader.progress[id]?.finalized) return { text: `Video-Upload ${vp.total ? Math.floor(vp.sent / vp.total * 100) : 0}%` };
   const p = uploader.progress[id];
   if (rec) {
     if (!p) return { text: 'Upload startet …' };
@@ -973,10 +993,10 @@ function renderPeople() {
   const row = (name, s, me) => `<div class="part">
     <div class="avatar" style="background:hsl(${hue(name)} 55% 45%)">${esc(initials(name))}</div>
     <div class="grow"><div style="font-weight:600"><span translate="no">${esc(name)}</span>${me ? ' <span class="muted">(du)</span>' : ''}</div>
-      <div class="muted" style="font-size:12px">${s.mic === false ? 'stumm' : 'Mikro an'} · ${s.cam ? 'Kamera an' : 'Kamera aus'}${s.screen ? ' · teilt Bildschirm' : ''}${s.upload ? ' · ' + esc(s.upload) : ''}</div></div>
+      <div class="muted" style="font-size:12px">${s.mic === false ? 'stumm' : 'Mikro an'} · ${s.cam ? 'Kamera an' : 'Kamera aus'}${s.video === 'rec' ? ' · Video wird aufgenommen' : s.video === 'nohw' ? ' · nur Ton (kein Hardware-Encoder)' : ''}${s.screen ? ' · teilt Bildschirm' : ''}${s.upload ? ' · ' + esc(s.upload) : ''}</div></div>
     ${s.rec ? '<span class="badge rec"><span class="dot pulse"></span>REC</span>' : ''}</div>`;
   const up = myUploadText();
-  target.innerHTML = row(myName, { mic: micOn(), cam: camOn(), rec: !!rec, upload: up?.text, screen: !!screenStream }, true) +
+  target.innerHTML = row(myName, { mic: micOn(), cam: camOn(), rec: !!rec, upload: up?.text, screen: !!screenStream, video: vrec ? 'rec' : vrecBlocked() ? 'nohw' : '' }, true) +
     [...peers.values()].map(p => row(p.name, p.status || {}, false)).join('');
 }
 
@@ -999,7 +1019,8 @@ function onRecClick() {
 async function onRecStart(info) {
   if (recSession && recSession.sessionId === info.sessionId) return;
   if (rec) await stopLocal();
-  recSession = { sessionId: info.sessionId, startAt: info.startAt };
+  recSession = { sessionId: info.sessionId, startAt: info.startAt, video: info.video || null };
+  vrecTries = 0; vrecFailed = ''; lastVideoId = null;
   renderRecBtn();
   const r = new TrackRecorder({
     stream: localStream, sessionId: info.sessionId, roomId, roomName: roomInfo.name, name: myName,
@@ -1012,6 +1033,8 @@ async function onRecStart(info) {
   try {
     await r.start();
     toast(info.by && info.by !== myName ? `Aufnahme gestartet von ${info.by}` : 'Aufnahme läuft');
+    if (info.video?.on && info.by !== myName) toast(vrecBlocked() ? 'Dein Gerät hat keinen Hardware-Encoder für Video – von dir wird nur der Ton aufgenommen.' : 'Deine Kamera wird mit aufgenommen.', { ms: 6000 });
+    syncVideoRec();
   } catch (e) {
     console.error(e);
     toast('Aufnahme konnte nicht starten: ' + e.message, { error: true, ms: 10000 });
@@ -1025,6 +1048,9 @@ async function stopLocal() {
   rec = null;
   recSession = null;
   renderRecBtn();
+  const v = vrec;
+  vrec = null;
+  if (v) v.stop().then(() => { videoUploader.kick(); sendStatusSoon(); refreshBackups(); });
   if (!r) return;
   await r.stop();
   uploader.kick();
@@ -1034,6 +1060,87 @@ async function stopLocal() {
     const blob = await idb.trackBlob(r.trackId);
     downloadBlob(blob, `${new Date().toISOString().slice(0, 16).replace(/[T:]/g, '-')}_${myName}_backup.mp3`);
   }
+}
+
+// ---------------- Videoaufnahme (optional) ----------------
+const recVideoCfg = () => recSession?.video || (roomVideo.on ? roomVideo : null);
+// Auflösung, die die Kamera für die Aufnahme mindestens liefern soll (0 = keine Videoaufnahme)
+const recRes = () => { const c = recVideoCfg(); return c?.on && hwHeights?.length ? Math.min(c.res, hwHeights[0]) : 0; };
+const vrecBlocked = () => !!(recVideoCfg()?.on && (hwHeights?.length === 0 || vrecFailed === 'nohw'));
+
+async function checkHw() {
+  if (hwHeights || !roomVideo.on) return;
+  hwHeights = await probeVideo(effFps());
+  renderVideoRec();
+}
+async function setRoomVideo(v, announce = false) {
+  const changed = JSON.stringify(v) !== JSON.stringify(roomVideo);
+  roomVideo = v;
+  if (!changed) return;
+  if (announce && !config.admin) toast(v.on ? 'Der Host hat die Videoaufnahme eingeschaltet.' : 'Der Host hat die Videoaufnahme ausgeschaltet.', { ms: 6000 });
+  await checkHw();
+  renderVideoRec();
+  await applyVideoQuality();
+  sendStatus();
+}
+async function saveRoomVideo(patch) {
+  const v = { ...roomVideo, ...patch };
+  try {
+    await api(`/api/rooms/${roomId}`, { method: 'PATCH', body: { video: v } });
+    await setRoomVideo(v);
+  } catch (e) { toast(e.message, { error: true }); renderVideoRec(); }
+}
+// Bedienfeld im Vorraum und in den Geräte-Einstellungen: Host stellt ein, Gäste sehen nur den Hinweis
+function renderVideoRec() {
+  for (const box of $$('#vrecBox, [data-vrec]')) {
+    box.classList.toggle('hidden', !config.admin && !roomVideo.on);
+    const lock = recSession ? 'disabled' : '';
+    const opts = (list, cur) => list.map(([v, l]) => `<option value="${v}" ${String(v) === String(cur) ? 'selected' : ''}>${l}</option>`).join('');
+    let hint = '';
+    if (roomVideo.on) {
+      if (hwHeights == null) hint = '<div class="muted" style="font-size:12px">Hardware-Encoder wird geprüft …</div>';
+      else if (!hwHeights.length) hint = '<div class="hint">Dieser Browser bietet hier keinen Hardware-Encoder für H.264 an. Von dir wird nur der Ton aufgenommen. Am besten klappt es mit aktuellem Chrome, Edge oder Safari und eingeschalteter Hardwarebeschleunigung.</div>';
+      else hint = `<div class="muted" style="font-size:12px"><span>Dieses Gerät encodiert per Hardware bis ${hwHeights[0]}p ✓</span>${hwHeights[0] < roomVideo.res ? ` <span>Aufgenommen wird hier mit ${hwHeights[0]}p.</span>` : ''}</div>`;
+    }
+    box.innerHTML = config.admin ? `
+      <label class="check" style="font-size:13px"><span class="switch"><input type="checkbox" data-r="on" ${roomVideo.on ? 'checked' : ''} ${lock}><span></span></span>Video mit aufnehmen (gilt für alle im Raum)</label>
+      ${roomVideo.on ? `<div class="row" style="gap:12px">
+        <label class="field grow">Auflösung der Aufnahme<select data-r="res" ${lock}>${opts(VIDEO_RES, roomVideo.res)}</select></label>
+        <label class="field grow">Videoqualität<select data-r="q" ${lock}>${opts(VIDEO_QUALITY, roomVideo.q)}</select></label></div>
+        <div class="muted" style="font-size:12px">Ungefähr ${gbPerHour(roomVideo.res, roomVideo.q, effFps()).toFixed(1)} GB pro Person und Stunde. Jede Kamera wird auf dem Gerät der Person encodiert und danach hochgeladen.</div>` : ''}${hint}`
+      : `<div class="hint"><span>In diesem Raum wird dein Kamerabild mit aufgenommen.</span> <span>${resLabel(roomVideo.res)}</span></div>${hint}`;
+    for (const el of $$('[data-r]', box)) el.onchange = () => saveRoomVideo({ [el.dataset.r]: el.type === 'checkbox' ? el.checked : el.dataset.r === 'res' ? +el.value : el.value });
+  }
+}
+
+// Aufnahme-Zustand an die Kamera angleichen: starten, Spur wechseln oder (Kamera aus) Schwarzbild
+function syncVideoRec() {
+  const cfg = recSession?.video;
+  if (!cfg?.on || !rec || vrecBlocked() || vrecFailed) return;
+  const track = localStream?.getVideoTracks().find(t => t.readyState === 'live') || null;
+  if (vrec) return vrec.setTrack(track);
+  if (!track) return; // beginnt, sobald die Kamera eingeschaltet wird
+  const v = vrec = new VideoRecorder({
+    sessionId: recSession.sessionId, roomId, roomName: roomInfo.name, name: myName, clientId: myId, audioTrack: rec.trackId,
+    res: cfg.res, quality: cfg.q, fps: effFps(), serverNow, backupDir,
+  });
+  lastVideoId = v.trackId;
+  v.addEventListener('chunk', () => videoUploader.kick());
+  v.addEventListener('failed', async e => {
+    const { code } = e.detail;
+    if (vrec === v) vrec = null;
+    await v.stop();
+    videoUploader.kick();
+    if (!recSession) return;
+    if (code !== 'nohw' && code !== 'storage' && vrecTries++ < 3) { setTimeout(syncVideoRec, 1000); return; } // z. B. Grafiktreiber neu gestartet
+    vrecFailed = code;
+    toast(code === 'nohw' ? 'Dein Gerät hat keinen Hardware-Encoder für Video – von dir wird nur der Ton aufgenommen.'
+      : code === 'storage' ? 'Browser-Speicher fast voll – Videoaufnahme beendet, der Ton läuft weiter.'
+        : 'Videoaufnahme abgebrochen – der Ton läuft weiter.', { error: true, ms: 10000 });
+    sendStatus();
+  });
+  v.start(track);
+  sendStatus();
 }
 
 function renderRecBtn() {
@@ -1046,6 +1153,7 @@ function renderRecBtn() {
   $('#floatRec').classList.toggle('hidden', !on);
   document.body.classList.toggle('is-rec', on);
   $('#markerBtn').disabled = !on;
+  renderVideoRec();
 }
 
 function tickTimer() {
@@ -1311,18 +1419,19 @@ async function refreshBackups() {
   if (!list.length) { box.innerHTML = '<div class="muted">Noch keine Aufnahmen in diesem Browser.</div>'; }
   else {
     box.innerHTML = list.map(t => {
-      const p = uploader.progress[t.trackId];
+      const isV = t.kind === 'video';
+      const p = (isV ? videoUploader : uploader).progress[t.trackId];
       const sent = p?.sent ?? t.uploadedNext ?? 0;
       let st;
       if (t.orphan) st = '<span class="badge warn">Nur lokal (Session gelöscht)</span>';
       else if (t.finalized) st = '<span class="badge ok">Auf Server ✓</span>';
-      else if (rec && rec.trackId === t.trackId) st = '<span class="badge rec">Läuft</span>';
+      else if (rec?.trackId === t.trackId || vrec?.trackId === t.trackId) st = '<span class="badge rec">Läuft</span>';
       else st = `<span class="badge warn">Upload ${t.chunks ? Math.floor((sent / t.chunks) * 100) : 0}%</span>`;
       return `<div class="rec-item" data-id="${esc(t.trackId)}">
         <div class="row"><div class="grow"><div class="title"><span translate="no">${esc(t.name)}</span> · ${new Date(t.createdAt).toLocaleString(locale(), { dateStyle: 'short', timeStyle: 'short' })}</div>
-        <div class="sub">${fmtTime(t.duration || 0)} · ${t.bitrate} kbit/s</div></div>${st}</div>
+        <div class="sub">${fmtTime(t.duration || 0)} · ${isV ? `Video ${t.width}×${t.height}` : `${t.bitrate} kbit/s`}</div></div>${st}</div>
         <div class="row">
-          <button class="btn sm" data-a="dl">${icon.download}MP3</button>
+          <button class="btn sm" data-a="dl">${icon.download}${isV ? 'MP4' : 'MP3'}</button>
           ${!t.finalized && !t.orphan ? `<button class="btn sm" data-a="retry">${icon.upload}Erneut senden</button>` : ''}
           <div class="grow"></div>
           <button class="btn sm icon danger" data-a="del" title="Lokale Kopie löschen">${icon.trash}</button>
@@ -1331,11 +1440,11 @@ async function refreshBackups() {
     for (const el of $$('.rec-item', box)) {
       const id = el.dataset.id;
       const t = list.find(x => x.trackId === id);
-      $('[data-a=dl]', el).onclick = async () => downloadBlob(await idb.trackBlob(id), `${t.name}_${new Date(t.createdAt).toISOString().slice(0, 16).replace(/[T:]/g, '-')}.mp3`);
+      $('[data-a=dl]', el).onclick = async () => downloadBlob(await idb.trackBlob(id), `${t.name}_${new Date(t.createdAt).toISOString().slice(0, 16).replace(/[T:]/g, '-')}.${t.kind === 'video' ? 'mp4' : 'mp3'}`);
       const retry = $('[data-a=retry]', el);
-      if (retry) retry.onclick = () => { uploader.kick(); toast('Upload wird erneut versucht'); };
+      if (retry) retry.onclick = () => { uploader.kick(); videoUploader.kick(); toast('Upload wird erneut versucht'); };
       $('[data-a=del]', el).onclick = async () => {
-        if (rec && rec.trackId === id) return toast('Läuft gerade.');
+        if (rec?.trackId === id || vrec?.trackId === id) return toast('Läuft gerade.');
         const ok = await confirmDialog(t.finalized ? 'Lokale Kopie löschen? (Auf dem Server bleibt sie erhalten.)' : 'Achtung: Diese Spur ist noch NICHT vollständig auf dem Server. Wirklich löschen?', { ok: 'Löschen', danger: true });
         if (ok) { await idb.deleteTrack(id); refreshBackups(); }
       };
@@ -1350,7 +1459,9 @@ async function leave() {
   if (rec) {
     const ok = await confirmDialog('Du nimmst gerade auf. Deine Aufnahme beenden und den Raum verlassen?', { ok: 'Verlassen', danger: true });
     if (!ok) return;
+    const v = vrec;
     await stopLocal();
+    await v?.stop();
   }
   const pending = await uploader.pendingCount();
   if (pending) {

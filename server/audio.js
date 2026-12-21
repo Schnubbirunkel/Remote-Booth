@@ -672,6 +672,7 @@ async function measureRaw({ file, channels, job }) {
   const peak = parseFloat((summary.match(/Peak:\s+(-?[\d.]+|-inf)\s+dBFS/) || [])[1]);
   return { lufs: Number.isFinite(I) ? I : null, peak: Number.isFinite(peak) ? peak : null };
 }
+module.exports.runFf = (args, job) => run('ffmpeg', args, { job });
 module.exports.measureRaw = measureRaw;
 module.exports.decodeSourceRaw = decodeSourceRaw;
 module.exports.renderLaneRaw = renderLaneRaw;

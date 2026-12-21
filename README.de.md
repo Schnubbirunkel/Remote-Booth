@@ -16,6 +16,7 @@ Remote Booth ist eine kleine, selbst gehostete Alternative zu Riverside oder Zen
 **Aufnahme**
 - Video- und Audiocall mit bis zu 4 Personen, direkt Browser zu Browser (WebRTC)
 - **Jede Person wird lokal in voller Qualität aufgenommen**, als eigene MP3-Spur (128/192/256 kbit/s). Netz-Ruckler betreffen den Call, nicht die Aufnahme
+- **Optionale Videoaufnahme** (standardmäßig aus, der Host stellt sie pro Raum ein): 720p, 1080p oder 4K in drei Qualitätsstufen. Jede Kamera wird auf dem Gerät der jeweiligen Person vom **Hardware-Encoder (H.264)** encodiert (aktueller Chrome, Edge oder Safari) – nie auf der CPU und nie auf dem Server. Auf der Startseite gibt es danach pro Person ein MP4 mit synchroner eigener Tonspur
 - Dreifache Sicherung: live im Browser-Speicher, optional in einen Ordner auf dem eigenen Rechner (Chrome/Edge) oder als automatischer MP3-Download, und laufender Upload auf den Server, der nach Netz- oder Serverausfall weitermacht
 - Videokacheln frei verschieben und vergrößern, Raster- und Fokus-Ansicht, Bildschirm teilen, Chat mit Dateien, Marker während der Aufnahme (Taste **K**)
 - Für Smartphones und Tablets angepasst, Energiesparmodus für lange Aufnahmen im Akkubetrieb

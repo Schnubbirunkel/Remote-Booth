@@ -54,7 +54,7 @@ export async function updateTrack(id, patch) {
 export async function trackBlob(trackId) {
   const parts = await tx('chunks', 'readonly', s => s.getAll(IDBKeyRange.bound([trackId, 0], [trackId, Infinity])));
   parts.sort((a, b) => a.seq - b.seq);
-  return new Blob(parts.map(p => p.data), { type: 'audio/mpeg' });
+  return new Blob(parts.map(p => p.data), { type: parts[0]?.data?.type || 'audio/mpeg' });
 }
 
 export async function deleteTrack(trackId) {

@@ -16,6 +16,7 @@ Remote Booth is a small, self-hosted alternative to Riverside or Zencastr. It ru
 **Recording**
 - Video and audio call between up to 4 people, directly browser to browser (WebRTC)
 - **Every person is recorded locally in full quality** as a separate MP3 track (128/192/256 kbps). A shaky connection affects the call, not the recording
+- **Optional video recording** (off by default, set by the host per room): 720p, 1080p or 4K in three quality levels. Each camera is encoded on that person's device by the **hardware H.264 encoder** (current Chrome, Edge or Safari) – never on the CPU and never on the server. You get one MP4 per person including their own audio track, in sync, on the dashboard
 - Triple safety net: live backup in browser storage, optional backup into a local folder (Chrome/Edge) or automatic MP3 download, and continuous upload to the server that resumes after network or server outages
 - Movable and resizable video tiles, grid and focus view, screen sharing, chat with file sharing, markers during recording (key **K**)
 - Mobile-friendly room (portrait and landscape), power-saving mode for long recordings on battery
@@ -139,6 +140,8 @@ npm start           # needs ffmpeg in PATH; data goes to ./data
 server/index.js          HTTP API, WebSocket signalling, uploads, settings
 server/audio.js          ffmpeg helpers, export pipeline
 server/export-worker.js  effects and mixing in worker threads
+server/video.js          optional video tracks: upload, final MP4 (stream copy, no video encoding)
+public/js/video-worker.js  hardware H.264 encoding (WebCodecs) → fragmented MP4 (mp4-mux.js)
 public/js/dsp-core.js    gate, EQ, compressor, limiter, loudness meter – shared by preview and export
 public/                  interface (no build step, no external CDNs)
 ```
