@@ -882,6 +882,8 @@ export default {
     '{#n} Wörter': '{#n} words',
     'Sprecher {#n}': 'Speaker {#n}',
     'Sprecher {n}': 'Speaker {n}',
+    'nur {#n} % erkannt': 'only {#n} % recognised',
+    'Bei „{name}“ hat der Anbieter nur {#n} % der Sprache erkannt. Hilft Wiederholen nicht, probiere eine feste Sprache oder ein anderes Modell.': 'The provider recognised only {#n} % of the speech for “{name}”. If repeating does not help, try a fixed language or another model.',
     'Kapitel bei {#t}': 'Chapter at {#t}',
     'Kapitel {n}': 'Chapter {n}',
     'Transkription {#n} %': 'Transcription {#n} %',

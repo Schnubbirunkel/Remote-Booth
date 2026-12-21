@@ -391,9 +391,9 @@ export function setupAssist(ed) {
     let lang = ''; try { lang = localStorage.getItem('rb_stt_lang') || ''; } catch { /* privat */ }
     const m = modal(`<h2>Transkribieren</h2><div class="col" style="gap:14px">
       <div class="as-list">${list.map(s => {
-    const T = transcripts[s.t.id], short = T && T.bytes !== s.t.bytes, old = short || badTiming(T);
+    const T = transcripts[s.t.id], part = T && T.coverage < 0.6, short = T && (T.bytes !== s.t.bytes || part), old = short || badTiming(T);
     return `<div class="as-row"><label class="check grow"><input type="checkbox" data-id="${esc(s.t.id)}" ${s.t.kind === 'rec' && (!T || old) ? 'checked' : ''}><span><b translate="no">${esc(s.t.name)}</b> <span class="muted">${fmtTime(s.dur)}</span></span></label>
-          ${T ? `<span class="badge ${old ? 'warn' : 'ok'}">${short ? 'unvollständig' : old ? 'ungenaue Zeiten' : 'transkribiert'}</span>` : ''}
+          ${T ? `<span class="badge ${old ? 'warn' : 'ok'}">${part ? `nur ${Math.round(T.coverage * 100)} % erkannt` : short ? 'unvollständig' : old ? 'ungenaue Zeiten' : 'transkribiert'}</span>` : ''}
           ${p.diarize ? `<label class="check muted" title="Für Aufnahmen, in denen mehrere Personen auf einer Spur sprechen"><input type="checkbox" data-multi="${esc(s.t.id)}">mehrere Sprecher</label>` : ''}</div>`;
   }).join('')}</div>
       <label class="field">Sprache<select data-lang>${LANGS.map(([c, n]) => `<option value="${c}" ${c === lang ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
@@ -430,7 +430,9 @@ export function setupAssist(ed) {
     if (j.state === 'cancelled') return toast('Transkription abgebrochen.');
     if (j.state === 'error') return toast('Transkription fehlgeschlagen: ' + j.error, { error: true, ms: 10000 });
     if (j.failed?.length) return toast(`Nicht alle Spuren wurden transkribiert – ${j.failed[0].name}: ${j.failed[0].error}`, { error: true, ms: 10000 });
-    toast('Transkript fertig');
+    const low = usedSources().filter(s => transcripts[s.t.id]?.coverage < 0.6);
+    if (low.length) toast(`Bei „${low[0].t.name}“ hat der Anbieter nur ${Math.round(transcripts[low[0].t.id].coverage * 100)} % der Sprache erkannt. Hilft Wiederholen nicht, probiere eine feste Sprache oder ein anderes Modell.`, { error: true, ms: 12000 });
+    else toast('Transkript fertig');
     setMode(true);
   }
   $('#aiJob button').onclick = () => api(`/api/sessions/${sid}/transcribe`, { method: 'DELETE' }).catch(e => toast(e.message, { error: true }));

@@ -1,11 +1,9 @@
-## Remote Booth 1.8.0
+## Remote Booth 1.8.1
 
-**Docker image:** `ghcr.io/schnubbirunkel/remote-booth:1.8.0` (amd64, arm64)
+**Docker image:** `ghcr.io/schnubbirunkel/remote-booth:1.8.1` (amd64, arm64)
 
-### Bildblenden zu den Ton-Fades / Picture fades follow audio fades
-- **Ein Fade-out im Ton blendet das Bild nach Schwarz aus, ein Fade-in aus Schwarz wieder ein**, mit derselben Länge, in Vorschau und Export.
-  **An audio fade-out fades the picture to black, a fade-in brings it back from black**, with the same length, in preview and export.
-- Spricht daneben noch jemand oder läuft Musik weiter, bleibt das Bild hell. Musik unter dem Gespräch blendet das Bild also nicht aus.
-  If someone keeps talking or music keeps playing alongside, the picture stays bright. Music under the conversation does not fade the picture.
-- Das Ein- und Ausblenden aus den Export-Einstellungen gilt im exportierten Video auch für das Bild.
-  The fade-in and fade-out from the export settings also apply to the picture in the exported video.
+### Transkription erfasst wieder alles / Transcription captures everything again
+- **Fehlende Sätze werden erkannt und nachgeholt.** Manche Server geben bei längeren Stücken nur einen Teil des Textes zurück, zum Beispiel nur den letzten Satz. Remote Booth vergleicht das Ergebnis jetzt mit der hörbaren Sprache und fragt fehlende Stellen in kürzeren Stücken und mit einfacherer Anfrage erneut ab.
+  **Missing sentences are detected and fetched again.** Some servers return only part of the text for longer pieces, for example just the last sentence. Remote Booth now compares the result with the audible speech and asks again for missing passages in shorter pieces and with a simpler request.
+- Bleibt ein Transkript trotzdem unvollständig, steht im Fenster „Transkribieren“, wie viel Prozent erkannt wurden.
+  If a transcript still stays incomplete, the “Transcribe” dialog shows what percentage was recognised.

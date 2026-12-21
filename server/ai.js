@@ -227,12 +227,12 @@ Answer only with JSON: {"cuts":[{"line":12,"quote":"...","type":"false_start","r
 
   // ---------- Transkription ----------
   // Eine Audiodatei erkennen. Ergebnis: { words: [{ s, e, w, spk? }] } und/oder { segments } und/oder { text } in Dateizeit
-  async recognize(c, file, { language = '', diarize = false, signal } = {}) {
+  async recognize(c, file, { language = '', diarize = false, plain = false, signal } = {}) {
     const data = await fs.promises.readFile(file);
     const form = fields => () => {
       const fd = new FormData();
       for (const [k, v] of fields) fd.append(k, v);
-      fd.append('file', new Blob([data], { type: 'audio/flac' }), 'audio.flac');
+      fd.append('file', new Blob([data], { type: plain ? 'audio/wav' : 'audio/flac' }), plain ? 'audio.wav' : 'audio.flac');
       return fd;
     };
     const num = v => (Number.isFinite(+v) ? +v : 0);
@@ -260,7 +260,7 @@ Answer only with JSON: {"cuts":[{"line":12,"quote":"...","type":"false_start","r
     }
     // OpenAI-Schnittstelle (OpenAI, Groq, eigene Server)
     const f = [['model', c.model]];
-    if (textOnly(c)) {
+    if (plain || textOnly(c)) {
       f.push(['response_format', 'json']);
       if (language) f.push(/gpt-transcribe/.test(c.model) ? ['languages[]', language] : ['language', language]);
     } else {
@@ -276,9 +276,16 @@ Answer only with JSON: {"cuts":[{"line":12,"quote":"...","type":"false_start","r
     // Manche Server (faster-whisper, WhisperX) legen die Wörter in die Abschnitte statt daneben
     const nested = Array.isArray(r.segments) ? r.segments.flatMap(s => (Array.isArray(s.words) ? s.words : [])) : [];
     const list = Array.isArray(r.words) && r.words.length ? r.words : nested;
-    if (list.length) return { words: withPunctuation(list.map(w => ({ s: num(w.start), e: num(w.end), w: String(w.word ?? w.text ?? '').trim() })), r.text), text: r.text || list.map(w => String(w.word ?? w.text ?? '').trim()).join(' '), language: lang };
-    if (Array.isArray(r.segments) && r.segments.length) return { segments: r.segments.map(s => ({ s: num(s.start), e: num(s.end), text: s.text })), text: r.text, language: lang };
-    return { text: r.text || '', language: lang };
+    const segments = (Array.isArray(r.segments) ? r.segments : []).filter(g => String(g.text || '').trim()).map(g => ({ s: num(g.start), e: num(g.end), text: g.text }));
+    const words = list.map(w => ({ s: num(w.start), e: num(w.end), w: String(w.word ?? w.text ?? '').trim() })).filter(w => w.w);
+    // Manche Server füllen nur eines der Felder vollständig (z. B. „text“ nur mit dem letzten Satz): der längste Text gilt
+    const text = [String(r.text || ''), segments.map(g => String(g.text).trim()).join(' '), words.map(w => w.w).join(' ')].reduce((x, y) => (count(y) > count(x) ? y : x));
+    const all = count(text);
+    return {
+      words: words.length && words.length >= all * 0.7 ? withPunctuation(words, text) : undefined,
+      segments: segments.length && segments.reduce((n, g) => n + count(g.text), 0) >= all * 0.7 ? segments : undefined,
+      text, language: lang,
+    };
   }
 
   // Ganze Spur: dekodieren → Sprachabschnitte finden → Stille weglassen → erkennen → Zeiten zurückrechnen
@@ -301,14 +308,19 @@ Answer only with JSON: {"cuts":[{"line":12,"quote":"...","type":"false_start","r
       let phrases = textOnly(c);
       const chunks = phrases ? splitPhrases(regions, active) : packChunks(regions, diarize ? Infinity : c.custom ? 60 : 600);
       const total = chunks.reduce((n, k) => n + k.dur, 0);
-      let done = 0, lang = '', approx = false;
+      let done = 0, lang = '', approx = false, plain = false, fine = false;
+      const stat = { requests: 0, retried: 0, kinds: new Set() };
+      const loud = loudFrames(level, active);
+      const loudSec = (ch, from = loud) => ch.pieces.reduce((n, p) => { for (let i = Math.round(p.src * 100), e = Math.min(from.length, Math.round((p.src + p.len) * 100)); i < e; i++) n += from[i]; return n; }, 0) / 100;
       const results = new Array(chunks.length);
-      const ask = async (ch, name) => {
-        const out = path.join(workDir, `${name}.flac`), pcm = path.join(workDir, `${name}.s16`);
+      const ask = async (ch, name, simple = false) => {
+        const out = path.join(workDir, `${name}.${simple ? 'wav' : 'flac'}`), pcm = path.join(workDir, `${name}.s16`);
         await writePieces(raw, ch.pieces, pcm);
-        await audio.run('ffmpeg', ['-v', 'error', '-f', 's16le', '-ar', String(RATE), '-ac', '1', '-i', pcm, '-c:a', 'flac', '-y', out], { job });
+        await audio.run('ffmpeg', ['-v', 'error', '-f', 's16le', '-ar', String(RATE), '-ac', '1', '-i', pcm, '-c:a', simple ? 'pcm_s16le' : 'flac', '-y', out], { job });
         fs.rmSync(pcm, { force: true });
-        const r = await this.recognize(c, out, { language: language || (phrases ? langCode(lang) : ''), diarize, signal });
+        const r = await this.recognize(c, out, { language: language || (phrases ? langCode(lang) : ''), diarize, plain: simple, signal });
+        stat.requests++;
+        stat.kinds.add(r.words?.length ? 'words' : r.segments?.length ? 'segments' : r.text ? 'text' : 'empty');
         fs.rmSync(out, { force: true });
         lang = lang || r.language || '';
         return r;
@@ -316,8 +328,29 @@ Answer only with JSON: {"cuts":[{"line":12,"quote":"...","type":"false_start","r
       const spread = (ch, segs) => segs.flatMap(g => alignWords(g.text, ch.toSrc(g.s), ch.toSrc(g.e, true), active, level).map(w => ({ ...w, spk: g.spk })));
       // Ohne brauchbare Zeiten vom Anbieter: das Stück satzweise erkennen und die Wörter am Ton ausrichten
       const byPhrase = async (ch, i) => {
-        const parts = splitPhrases(ch.pieces.map(p => [p.src, p.src + p.len]), active), words = [];
-        for (const [k, q] of parts.entries()) words.push(...spread(q, [{ s: 0, e: q.dur, text: (await ask(q, `part${i}-${k}`)).text }]));
+        const words = [];
+        for (const [k, q] of splitPhrases(ch.pieces.map(p => [p.src, p.src + p.len]), active, ...(fine ? [2, 5] : [])).entries()) words.push(...await phrase(q, `part${i}-${k}`));
+        return words;
+      };
+      const phrase = async (q, name) => {
+        const read = async (x, n, simple) => { const t = (await ask(x, n, simple)).text || ''; return spread(x, [{ s: 0, e: x.dur, text: t }]); };
+        let words = await read(q, name, plain);
+        const enough = () => words.length >= loudSec(q) * 0.9;
+        if (enough() || loudSec(q) < 0.8) return words;
+        // Deutlich zu wenig Text für so viel Sprache: anders fragen, dann in kürzeren Stücken
+        stat.retried++;
+        if (c.kind === 'openai' && !plain) {
+          const w = await read(q, name + 's', true);
+          if (w.length >= words.length + 3) plain = true; // einfache Anfrage klappt hier besser, dabei bleiben
+          if (w.length > words.length) words = w;
+        }
+        if (!enough() && q.dur > 3) {
+          const parts = splitPhrases(q.pieces.map(p => [p.src, p.src + p.len]), active, 2.5, 4), more = [];
+          if (parts.length > 1) {
+            for (const [k, x] of parts.entries()) more.push(...await read(x, `${name}-${k}`, plain));
+            if (more.length > words.length) words = more;
+          }
+        }
         return words;
       };
       const one = async i => {
@@ -325,20 +358,27 @@ Answer only with JSON: {"cuts":[{"line":12,"quote":"...","type":"false_start","r
         if (phrases) { approx = true; results[i] = await byPhrase(ch, i); }
         else {
           const r = await ask(ch, `part${i}`);
-          const own = () => r.words.map(w => ({ s: ch.toSrc(w.s), e: ch.toSrc(w.e, true), w: w.w, spk: w.spk }));
-          if (r.words?.length) {
-            // Unpassende Zeiten – und bei eigenen Servern immer das erste Stück – am Ton gegenprüfen
-            const fits = plausible(r.words, ch, active);
-            if (fits && !(c.custom && i === 0)) results[i] = own();
-            else {
-              const ref = await byPhrase(ch, i);
-              if (agrees(own(), ref)) results[i] = own();
-              else { results[i] = ref; approx = true; if (i === 0) phrases = true; }
+          const own = r.words?.length ? r.words.map(w => ({ s: ch.toSrc(w.s), e: ch.toSrc(w.e, true), w: w.w, spk: w.spk })) : null;
+          const segs = !own && r.segments?.length ? r.segments : null;
+          const segOk = segs && (c.kind === 'mistral' || (segs.every(g => g.e - g.s <= 15) && plausible(segs, ch, active)));
+          let mine = own || (segOk ? spread(ch, segs) : null);
+          const gaps = !!mine && holes(own || segs.map(g => ({ s: ch.toSrc(g.s), e: ch.toSrc(g.e, true) })), ch, loud);
+          // Unpassende Zeiten, fehlende Stellen – und bei eigenen Servern immer das erste Stück – satzweise gegenprüfen
+          if (mine && !gaps && (segOk || (plausible(r.words, ch, active) && !(c.custom && i === 0)))) results[i] = mine;
+          else if (!mine && !String(r.text || '').trim() && loudSec(ch) < 0.8) results[i] = [];
+          else {
+            let ref = await byPhrase(ch, i);
+            // Der Server lässt bei längeren Stücken Sätze weg: ab jetzt möglichst Satz für Satz fragen
+            if (!fine && r.text && ref.length >= 8 && count(r.text) < ref.length * 0.6) {
+              fine = true;
+              const again = await byPhrase(ch, i);
+              if (again.length > ref.length) ref = again;
             }
-          } else if (r.segments?.length && (c.kind === 'mistral' || (r.segments.every(g => g.e - g.s <= 15) && plausible(r.segments, ch, active)))) {
-            approx = true; results[i] = spread(ch, r.segments);
-          } else if (!r.segments?.length && !String(r.text || '').trim()) results[i] = [];
-          else { approx = true; phrases = true; results[i] = await byPhrase(ch, i); } // liefert keine brauchbaren Zeiten
+            const whole = mine && mine.length >= ref.length * 0.85;
+            if (whole && (segOk || agrees(own, ref))) results[i] = mine;
+            else { results[i] = ref; mine = null; if (i === 0 || !(own || segs)) phrases = true; }
+          }
+          if (!own || !mine) approx = true;
         }
         done += ch.dur;
         onProgress(0.08 + 0.92 * done / total);
@@ -346,7 +386,14 @@ Answer only with JSON: {"cuts":[{"line":12,"quote":"...","type":"false_start","r
       // Das erste Stück zeigt, was der Anbieter liefert, erst danach parallel weiter
       await one(0);
       await audio.pool(chunks.map((_, i) => i).slice(1), phrases ? 4 : 2, one, job);
-      return { words: tidy(results.flat()), language: lang, provider: c.id, model: c.model, approx, v: TIMING };
+      const words = tidy(results.flat());
+      // Wie viel der deutlich hörbaren Sprache hat Text bekommen? Damit fällt ein unvollständiges Ergebnis auf
+      const heard = loudSec({ pieces: [{ src: 0, len: loud.length / 100 }] }), had = new Uint8Array(loud.length);
+      for (const [a, b] of words) for (let i = Math.max(0, Math.round(a * 100) - 30), e = Math.min(had.length, Math.round(b * 100) + 30); i < e; i++) had[i] = loud[i];
+      const covered = had.reduce((n, x) => n + x, 0) / 100;
+      const coverage = heard < 1 ? 1 : Math.min(1, covered / heard, words.length / heard / 0.9);
+      console.log(`Transcription ${c.id}/${c.model}: ${heard.toFixed(1)} s speech, ${words.length} words, coverage ${Math.round(coverage * 100)} %, ${stat.requests} requests (${[...stat.kinds].join('+')}), ${stat.retried} phrases retried`);
+      return { words, language: lang, provider: c.id, model: c.model, approx, coverage: Math.round(coverage * 100) / 100, v: TIMING };
     } catch (e) {
       throw signal?.aborted ? cancelled() : e;
     } finally {
@@ -362,6 +409,7 @@ const wait = (ms, signal) => new Promise((res, rej) => {
   signal?.addEventListener('abort', stop, { once: true });
 });
 const TIMING = 2; // Stand der Zeitzuordnung; Transkripte ohne diese Angabe können falsche Wortzeiten haben
+const count = t => String(t || '').split(/\s+/).filter(Boolean).length;
 const textOnly = c => c.kind === 'openai' && /gpt-.*transcribe/.test(c.model);
 
 function parseJson(text) {
@@ -393,10 +441,26 @@ function speechFrames(level) {
   const s = Float32Array.from(level).sort();
   const q = p => (s.length ? s[Math.min(s.length - 1, Math.floor(p * s.length))] : -100);
   const top = q(0.98);
-  const thr = Math.max(-65, Math.min(Math.max(q(0.1) + 9, top - 38), top - 12));
+  const thr = Math.max(-65, Math.min(Math.max(q(0.1) + 9, top - 38), top - 20));
   const on = new Uint8Array(level.length);
   for (let i = 0; i < on.length; i++) on[i] = level[i] > thr ? 1 : 0;
   return on;
+}
+// Nur die deutlich hörbaren Stellen, ohne leises Übersprechen, Atmen und Rauschen
+function loudFrames(level, on) {
+  const s = Float32Array.from(level).filter((_, i) => on[i]).sort();
+  const thr = (s[Math.floor(s.length * 0.95)] ?? 0) - 24;
+  return on.map((x, i) => (x && level[i] > thr ? 1 : 0));
+}
+// Fehlt zu deutlich hörbaren Stellen dieses Stücks der Text? (list in Quellzeit)
+function holes(list, ch, loud) {
+  let all = 0, miss = 0;
+  for (const p of ch.pieces) {
+    const i0 = Math.round(p.src * 100), i1 = Math.min(loud.length, Math.round((p.src + p.len) * 100)), had = new Uint8Array(Math.max(0, i1 - i0));
+    for (const w of list) for (let i = Math.max(i0, Math.round(w.s * 100) - 30), e = Math.min(i1, Math.round(w.e * 100) + 30); i < e; i++) had[i - i0] = 1;
+    for (let i = i0; i < i1; i++) if (loud[i]) { all++; if (!had[i - i0]) miss++; }
+  }
+  return miss > 150 && miss > all * 0.12;
 }
 // Zusammenhängende Sprachabschnitte in Sekunden, mit etwas Luft an beiden Enden
 function speechRegions(on, gap = 0.7, pad = 0.25) {
