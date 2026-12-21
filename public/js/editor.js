@@ -200,9 +200,9 @@ function setupChrome() {
   $('#zoomOut').onclick = () => zoomBy(1 / 1.5);
   $('#fitBtn').onclick = () => { fitAll(); renderAll(); scroller.scrollLeft = 0; saveView(); };
   window.addEventListener('resize', () => { const old = LANE; updateLaneHeight(); if (old !== LANE) renderHeads(); renderAll(); });
-  $('#listBtn').innerHTML = icon.list + '<span>Notizen</span>';
+  $('#listBtn').innerHTML = icon.list + '<span>Details</span>';
   $('#listBtn').onclick = () => showList(!document.body.classList.contains('show-list'));
-  if (localStorage.getItem('ps_list') === '1') { document.body.classList.add('show-list'); $('#listBtn').classList.add('on'); }
+  setupInfo();
   setupToolMenus();
   $('.tl-area').addEventListener('wheel', onWheel, { passive: false });
   $('#ovrow').addEventListener('wheel', onWheel, { passive: false });
@@ -214,11 +214,25 @@ function setupChrome() {
   window.addEventListener('beforeunload', e => { if (saveTimer) { e.preventDefault(); e.returnValue = ''; } });
 }
 
-// Unterer Bereich mit Bearbeitungen, Exporten und Notizen; die Wahl bleibt gespeichert
-function showList(on) {
+// Unterer Bereich „Details“ mit Bearbeitungen, Exporten und Notizen: ausblendbar, Höhe per Griff einstellbar.
+// Beides bleibt gespeichert, außer der Bereich geht von selbst auf (remember = false, nach einem Export).
+function setupInfo() {
+  const box = $('#info'), grip = $('#infoGrip');
+  const setHeight = h => { box.style.height = Math.round(Math.max(120, Math.min(innerHeight * 0.6, h))) + 'px'; };
+  $('#infoClose').innerHTML = icon.x;
+  $('#infoClose').onclick = () => showList(false);
+  if (localStorage.getItem('ps_info') === '1') { document.body.classList.add('show-list'); $('#listBtn').classList.add('on'); }
+  const saved = +localStorage.getItem('ps_info_h');
+  if (saved && matchMedia('(min-width: 761px)').matches) setHeight(saved);
+  let from = null;
+  grip.onpointerdown = e => { from = { y: e.clientY, h: box.offsetHeight }; grip.setPointerCapture(e.pointerId); e.preventDefault(); };
+  grip.onpointermove = e => { if (from) { setHeight(from.h + from.y - e.clientY); window.dispatchEvent(new Event('resize')); } };
+  grip.onpointerup = grip.onpointercancel = () => { if (from) localStorage.setItem('ps_info_h', box.offsetHeight); from = null; };
+}
+function showList(on, remember = true) {
   document.body.classList.toggle('show-list', on);
   $('#listBtn').classList.toggle('on', on);
-  localStorage.setItem('ps_list', on ? '1' : '0');
+  if (remember) localStorage.setItem('ps_info', on ? '1' : '0');
   window.dispatchEvent(new Event('resize')); // Zeitachse an die neue Höhe anpassen
 }
 // Aufklappmenüs der Werkzeugleiste unter ihrem Knopf ausrichten und nach der Auswahl schließen
@@ -1235,7 +1249,7 @@ async function pollExport(initial = false) {
   if (j.state === 'done') {
     session = await api(`/api/sessions/${sid}`);
     renderExports();
-    showList(true);
+    showList(true, false);
     // Kein automatischer Download – die Dateien liegen im Exportordner bzw. in der Liste unter der Zeitachse
     const where = j.results?.find(r => r.hostPath)?.hostPath;
     const took = j.elapsed ? ` (Dauer ${Math.floor(j.elapsed / 60000)}:${String(Math.floor(j.elapsed / 1000) % 60).padStart(2, '0')})` : '';

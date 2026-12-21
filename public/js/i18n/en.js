@@ -97,6 +97,9 @@ export default {
     'Klang': 'Sound',
     'Klang · Effekte aus': 'Sound · effects off',
     'Marker, Exporte und Notizen ein- oder ausblenden': 'Show or hide markers, exports and notes',
+    'Details': 'Details',
+    'Details ausblenden': 'Hide details',
+    'Höhe ändern (ziehen)': 'Change height (drag)',
     'Spurhöhe': 'Track height',
     'Tastenkürzel': 'Keyboard shortcuts',
 

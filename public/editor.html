@@ -63,8 +63,17 @@
     /* Zeichenfläche bleibt per „sticky“ stehen – der Browser verschiebt sie beim Scrollen nicht erst mit (kein Flimmern) */
     .scroller canvas { grid-area: 1 / 1; position: sticky; left: 0; display: block; cursor: text; }
     .spacer { grid-area: 1 / 1; height: 1px; }
-    .bottom { height: 220px; flex: none; margin: 10px 12px 0; border: 1px solid var(--line); border-radius: 18px; display: grid; grid-template-columns: 1.1fr .9fr 1.2fr; background: var(--glass); overflow: hidden; }
+    .bottom { position: relative; height: 220px; flex: 0 1 auto; min-height: 120px; margin: 10px 12px 0; border: 1px solid var(--line); border-radius: 18px; display: grid; grid-template-columns: 1.1fr .9fr 1.2fr; background: var(--glass); overflow: hidden; }
     body:not(.show-list) .bottom { display: none; }
+    .info-grip { position: absolute; z-index: 2; top: 0; left: 50%; width: 120px; height: 14px; margin-left: -60px; padding: 0; border: 0; background: none; cursor: ns-resize; touch-action: none; }
+    .info-grip::before { content: ""; display: block; width: 40px; height: 4px; margin: 5px auto 0; border-radius: 2px; background: rgba(255, 255, 255, .28); }
+    .info-grip:hover::before { background: rgba(255, 255, 255, .55); }
+    #infoClose { position: absolute; z-index: 2; top: 9px; right: 10px; }
+    .bottom .notes > .row { padding-right: 38px; }
+    /* Spuren und Text behalten immer Platz, vorher schrumpfen Video und Details */
+    body > :is(.topbar, .transport) { flex: none; }
+    @media (min-height: 600px) { .tl-area { flex: 1 0 150px; } }
+    @media (min-height: 760px) { .tl-area { flex-basis: 190px; } }
     /* Zeitachse samt Übersicht liegt als eine dunkle Fläche im Glas */
     .ovrow { margin: 0 12px; border: 1px solid var(--line); border-radius: 18px 18px 0 0; overflow: hidden; }
     .tl-area { margin: 0 12px; border: 1px solid var(--line); border-top: 0; border-radius: 0 0 18px 18px; overflow: hidden; background: rgba(8, 11, 18, .72); }
@@ -219,7 +228,7 @@
     .help a { color: var(--accent); text-decoration: none; }
     #loading { position: fixed; inset: 0; display: grid; place-items: center; background: var(--bg); z-index: 50; }
     @media (max-width: 900px) {
-      .bottom { grid-template-columns: 1fr; height: 200px; } .heads { width: 200px; }
+      .bottom { grid-template-columns: 1fr; grid-auto-rows: max-content; height: 200px; overflow-y: auto; } .bottom > div { overflow: visible; } .heads { width: 200px; }
       #ovrow .ovlabel { padding: 5px 8px 4px; }
       .bottom .notes { min-height: 180px; }
       .head > div.row:first-of-type { flex-wrap: wrap; row-gap: 4px; }
@@ -259,7 +268,9 @@
       .head .ctl span.muted { display: none; }
       .head input[type=number] { width: 56px; height: 22px; }
       .head .mini { padding: 0 5px; font-size: 11px; height: 22px; }
-      .bottom { height: 170px; margin: 8px 8px 0; }
+      .bottom { position: fixed; left: 8px; right: 8px; bottom: calc(8px + env(safe-area-inset-bottom)); z-index: 30; height: 56dvh; margin: 0; background: var(--panel); box-shadow: var(--shadow); }
+      .info-grip { display: none; }
+      #infoClose { position: sticky; top: 8px; margin: 8px 8px -40px auto; }
       .ovrow, .tl-area { margin-left: 8px; margin-right: 8px; }
       .bottom > div { padding: 10px 12px; }
       #fxPanel, #poolPanel { right: 0; bottom: 0; border-radius: 20px 20px 0 0; width: 100%; top: calc(60px + env(safe-area-inset-top)); }
@@ -365,7 +376,9 @@
     <div id="tvBody" tabindex="0"></div>
   </section>
   </div>
-  <div class="bottom">
+  <div class="bottom" id="info">
+    <button type="button" class="info-grip" id="infoGrip" title="Höhe ändern (ziehen)" aria-label="Höhe ändern (ziehen)"></button>
+    <button type="button" class="btn sm icon ghost" id="infoClose" title="Details ausblenden" aria-label="Details ausblenden"></button>
     <div>
       <h3>Bearbeitungen</h3>
       <div id="edits"></div>

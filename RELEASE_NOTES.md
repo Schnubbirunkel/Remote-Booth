@@ -1,9 +1,11 @@
-## Remote Booth 1.6.0
+## Remote Booth 1.6.1
 
-**Docker image:** `ghcr.io/schnubbirunkel/remote-booth:1.6.0` (amd64, arm64)
+**Docker image:** `ghcr.io/schnubbirunkel/remote-booth:1.6.1` (amd64, arm64)
 
-### Videoaufnahme im Gespräch / Video recording during the call
-- **Neuer Knopf „Video aus/an“ direkt neben dem Aufnahmeknopf.** Dahinter liegen der Schalter, die Auflösung und die Option für die CPU. Auf dem Handy steckt er im Menü „…“.
-  **New “Video off/on” button right next to the record button.** It holds the switch, the resolution and the CPU option. On phones it is in the “…” menu.
-- **Video lässt sich auch bei laufender Aufnahme ein- und ausschalten.** Der Ton läuft dabei ohne Unterbrechung weiter.
-  **Video can be turned on and off while recording.** The audio continues without interruption.
+### Mehr Platz im Editor / More room in the editor
+- **Bearbeitungen, Exporte und Notizen lassen sich ausblenden**: über „Details“ in der Werkzeugleiste oder das X im Bereich selbst. Der Bereich ist anfangs zu, seine Höhe lässt sich am Griff oben ziehen.
+  **Edits, exports and notes can be hidden** with “Details” in the toolbar or the X in the panel itself. The panel starts closed, drag the handle at its top to change the height.
+- **Textansicht am Computer: Das Video steht neben dem Text** statt darüber, der Text nutzt die volle Höhe.
+  **Text view on computers: the video sits next to the text** instead of above it, the text uses the full height.
+- In der Spuransicht ist die Videovorschau kompakter. Spuren und Text behalten immer eine Mindesthöhe.
+  In the track view the video preview is more compact. Tracks and text always keep a minimum height.
