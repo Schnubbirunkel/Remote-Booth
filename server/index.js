@@ -394,7 +394,7 @@ async function embedChapters(file, s, totalDur) {
 const videoOnAt = new Map(); // Raum → zuletzt eingeschaltet bzw. verlassen
 function roomVideoNow(r) {
   const at = videoOnAt.get(r.id);
-  return { ...Video.roomVideo(r.video), on: at != null && (rooms.get(r.id)?.clients.size > 0 || Date.now() - at < 30 * 60000) };
+  return { ...Video.roomVideo(r.video), on: !!rooms.get(r.id)?.recording?.video || at != null && (rooms.get(r.id)?.clients.size > 0 || Date.now() - at < 30 * 60000) };
 }
 const video = Video.create({ store, audio, send, readBody, readJson, sendFile, safeName, isLive: s => rooms.get(s.roomId)?.recording?.sessionId === s.id });
 
@@ -965,6 +965,8 @@ async function api(req, res, url) {
         if (!store.setRoomVideo(p[1], { res: v.res, q: v.q })) return send(res, 404, { error: 'Raum nicht gefunden' });
         if (v.on) videoOnAt.set(p[1], Date.now()); else videoOnAt.delete(p[1]);
         const live = rooms.get(p[1]);
+        const running = live?.recording && store.getSession(live.recording.sessionId);
+        if (running) { running.video = live.recording.video = v.on ? v : null; store.saveSession(running); } // mitten in der Aufnahme umgeschaltet
         if (live) broadcast(live, { type: 'room-video', video: v });
         if (b.name == null) return send(res, 200, store.getRoom(p[1]));
       }
@@ -1375,6 +1377,7 @@ function onConnection(ws, r, url) {
           if (room.recording.sessionId !== msg.sessionId) ws.send(JSON.stringify({ type: 'rec-start', ...room.recording }));
         } else if (s && s.roomId === r.id && !s.stoppedAt) {
           room.recording = { sessionId: s.id, startAt: s.startAt, by: name, video: s.video || null };
+          if (s.video) videoOnAt.set(r.id, Date.now());
           broadcast(room, { type: 'rec-start', ...room.recording });
         } else {
           ws.send(JSON.stringify({ type: 'rec-stop', sessionId: msg.sessionId, by: 'System' }));

@@ -125,6 +125,11 @@ body.room { overflow: hidden; }
 #recBtn:hover { background: #e8453b; }
 #recBtn.recording { background: rgba(255, 255, 255, .92); color: #b3221a; }
 #recBtn svg { width: 20px; height: 20px; }
+/* Videoaufnahme: Text statt nur Symbol, damit sie nicht mit dem Kameraknopf verwechselt wird */
+#vrecBtn { height: 50px; padding: 0 18px; border-radius: 25px; border-color: transparent; gap: 9px; }
+#vrecBtn i { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); flex: none; }
+#vrecBtn.on i { background: var(--rec); }
+@media (max-width: 760px), (orientation: landscape) and (max-height: 500px) { #vrecBtn { display: none; } } /* dort im Menü „…“ */
 
 /* Kein Weichzeichner/Animation in der Studio-Ansicht (verursacht in manchen Browsern Video-Flackern) */
 #studio .topbar { -webkit-backdrop-filter: none; backdrop-filter: none; background: none; border-bottom: 0; }

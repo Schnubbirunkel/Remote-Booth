@@ -302,13 +302,13 @@ function buildStudioChrome() {
   $('#micBtn').onclick = toggleMic;
   $('#camBtn').onclick = toggleCam;
   $('#recBtn').onclick = onRecClick;
+  $('#vrecBtn').onclick = openVideoRec;
   $('#markerBtn').onclick = setMarker;
   $('#moreBtn').onclick = e => openMenu(e.currentTarget, [
     layoutMode === 'grid' ? { icon: icon.maximize, label: 'Fokus-Ansicht', onClick: toggleLayout } : { icon: icon.grid, label: 'Raster-Ansicht', onClick: toggleLayout },
     { icon: icon.link, label: 'Einladungslink kopieren', onClick: () => $('#inviteBtn').click() },
     '-',
-    ...(config.admin && !recSession ? [{ icon: roomVideo.on ? icon.camOff : icon.cam, label: roomVideo.on ? 'Videoaufnahme ausschalten' : 'Videoaufnahme einschalten',
-      onClick: async () => { await saveRoomVideo({ on: !roomVideo.on }); toast(roomVideo.on ? 'Videoaufnahme ist an' : 'Videoaufnahme ist aus'); } }] : []),
+    ...(config.admin || roomVideo.on ? [{ icon: icon.cam, label: 'Videoaufnahme', onClick: openVideoRec }] : []),
     { icon: icon.settings, label: 'Einstellungen', onClick: openSettings },
   ]);
   $('#sideBtn').onclick = () => {
@@ -401,7 +401,8 @@ async function onWsMessage(m) {
       peers.clear();
       for (const p of m.peers) createPeer(p.clientId, p.name, p.status, true);
       if (Array.isArray(m.history)) { $('#chatLog').innerHTML = ''; seenFiles.clear(); m.history.forEach(h => addChat(h, true)); }
-      if (m.video) setRoomVideo(m.video);
+      // Läuft hier eine Aufnahme, die der Server nach einem Neustart noch nicht kennt, gilt weiter deren Einstellung
+      if (m.video && (!recSession || m.recording)) setRoomVideo(m.video);
       sendStatus();
       // Aufnahme-Zustand abgleichen (z. B. nach Verbindungsabbruch)
       if (m.recording) onRecStart(m.recording);
@@ -1148,7 +1149,7 @@ function onRecClick() {
 }
 
 async function onRecStart(info) {
-  if (recSession && recSession.sessionId === info.sessionId) return;
+  if (recSession && recSession.sessionId === info.sessionId) return setRoomVideo(info.video || { ...roomVideo, on: false });
   if (rec) await stopLocal();
   recSession = { sessionId: info.sessionId, startAt: info.startAt, video: info.video || null };
   vrecTries = 0; vrecFailed = ''; lastVideoId = null;
@@ -1179,9 +1180,7 @@ async function stopLocal() {
   rec = null;
   recSession = null;
   renderRecBtn();
-  const v = vrec;
-  vrec = null;
-  if (v) v.stop().then(() => { videoUploader.kick(); sendStatusSoon(); refreshBackups(); });
+  stopVrec();
   if (!r) return;
   await r.stop();
   uploader.kick();
@@ -1211,11 +1210,14 @@ async function checkHw() {
 async function setRoomVideo(v, announce = false) {
   const changed = JSON.stringify(v) !== JSON.stringify(roomVideo);
   roomVideo = v;
+  if (recSession) recSession.video = v.on ? v : null; // gilt auch mitten in der Aufnahme
   if (!changed) return;
+  vrecTries = 0; vrecFailed = '';
   if (announce && !config.admin) toast(v.on ? 'Der Host hat die Videoaufnahme eingeschaltet.' : 'Der Host hat die Videoaufnahme ausgeschaltet.', { ms: 6000 });
   await checkHw();
   renderVideoRec();
   await applyVideoQuality();
+  syncVideoRec();
   sendStatus();
 }
 async function saveRoomVideo(patch) {
@@ -1258,10 +1260,22 @@ function vrecHint() {
   }
   return recMax() < roomVideo.res ? `<p class="set-note">Dein Gerät schafft bis ${recMax()}p, damit wird deine Kamera aufgenommen.</p>` : '';
 }
+// Schalter im Gespräch: dieselben Optionen wie in den Einstellungen, direkt neben dem Aufnahmeknopf
+function openVideoRec() {
+  const m = modal('<h2>Videoaufnahme</h2><div data-vrec></div><div class="row" style="justify-content:flex-end;margin-top:18px"><button class="btn primary" data-x>Fertig</button></div>');
+  $('[data-x]', m).onclick = () => m.close();
+  renderVideoRec();
+}
 function renderVideoRec() {
-  const lock = recSession ? 'disabled' : '';
+  const vb = $('#vrecBtn');
+  vb.classList.toggle('hidden', !config.admin && !roomVideo.on);
+  vb.classList.toggle('on', roomVideo.on);
+  vb.innerHTML = `<i></i><span>${roomVideo.on ? 'Video an' : 'Video aus'}</span>`;
+  vb.title = roomVideo.on ? 'Videoaufnahme ist an' : 'Videoaufnahme ist aus';
+  // Auflösung und Qualität lassen sich nicht ändern, während Video aufgenommen wird; an und aus geht immer
+  const lock = recSession?.video ? 'disabled' : '';
   const row = (label, small, control, tag = 'div') => `<${tag} class="set-row"><div class="l"><span>${label}</span>${small ? `<small>${small}</small>` : ''}</div>${control}</${tag}>`;
-  const sw = (key, label, small, on) => row(label, small, `<span class="switch"><input type="checkbox" data-vr="${key}" ${on ? 'checked' : ''} ${lock}><span></span></span>`, 'label');
+  const sw = (key, label, small, on) => row(label, small, `<span class="switch"><input type="checkbox" data-vr="${key}" ${on ? 'checked' : ''}><span></span></span>`, 'label');
   const pick = (key, label, small, list, cur) => row(label, small, `<select data-vr="${key}" aria-label="${label}" ${lock}>${list.map(([v, l]) => `<option value="${v}" ${v === cur ? 'selected' : ''}>${l}</option>`).join('')}</select>`);
   for (const box of $$('#vrecBox, [data-vrec]')) {
     const full = box.id !== 'vrecBox';
@@ -1280,16 +1294,22 @@ function renderVideoRec() {
     if (cp) cp.onclick = async () => { await copyText(cp.dataset.copycmd); toast('Befehl kopiert'); };
     for (const el of $$('[data-vr]', box)) el.onchange = () => {
       const k = el.dataset.vr;
-      if (k === 'me' || k === 'cpu') { prefs[k === 'me' ? 'vrecMe' : 'vrecCpu'] = el.checked; savePrefs(); renderVideoRec(); applyVideoQuality(); if (inStudio()) sendStatus(); }
+      if (k === 'me' || k === 'cpu') { prefs[k === 'me' ? 'vrecMe' : 'vrecCpu'] = el.checked; savePrefs(); vrecTries = 0; vrecFailed = ''; renderVideoRec(); applyVideoQuality().then(() => { if (inStudio()) { syncVideoRec(); sendStatus(); } }); }
       else saveRoomVideo({ [k]: k === 'on' ? el.checked : k === 'res' ? +el.value : el.value });
     };
   }
 }
 
-// Aufnahme-Zustand an die Kamera angleichen: starten, Spur wechseln oder (Kamera aus) Schwarzbild
+function stopVrec() {
+  const v = vrec;
+  vrec = null;
+  if (v) v.stop().then(() => { videoUploader.kick(); sendStatusSoon(); refreshBackups(); });
+}
+// Aufnahme-Zustand an Einstellung und Kamera angleichen: starten, beenden, Spur wechseln oder (Kamera aus) Schwarzbild
 function syncVideoRec() {
   const cfg = recSession?.video;
-  if (!cfg?.on || !prefs.vrecMe || !rec || vrecBlocked() || vrecFailed) return;
+  if (!cfg?.on || !prefs.vrecMe) return stopVrec();
+  if (!rec || vrecBlocked() || vrecFailed) return;
   const track = localStream?.getVideoTracks().find(t => t.readyState === 'live') || null;
   if (vrec) return vrec.setTrack(track);
   if (!track) return; // beginnt, sobald die Kamera eingeschaltet wird
