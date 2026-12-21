@@ -1,8 +1,9 @@
 // Videoaufnahme in einem eigenen Thread: Kamerabilder → H.264 über den Hardware-Encoder (WebCodecs) → MP4-Häppchen.
-// „prefer-hardware“ ist hier Pflicht: Meldet der Browser keinen Hardware-Encoder, wird NICHT auf die CPU ausgewichen.
+// Meldet der Browser keinen Hardware-Encoder, wird nur dann auf der CPU encodiert, wenn die Person das selbst eingeschaltet hat (opt.cpu).
 import { initSegment, fragment, TIMESCALE } from './mp4-mux.js';
 
-const HW = 'prefer-hardware';
+const HW = 'prefer-hardware', CPU = 'prefer-software';
+const CPU_MAX = 1080;          // höchste Auflösung auf der CPU
 const HEIGHTS = [2160, 1080, 720];
 const KEY_US = 2e6;            // alle 2 s ein Schlüsselbild
 const MAX_BYTES = 4e6;         // Häppchen nicht größer als ca. 4 MB (Upload-Grenze des Servers: 8 MB)
@@ -23,17 +24,18 @@ function fit(w, h, res) {
 // Hardware-Encoder unterscheiden sich stark: Viele (vor allem unter Windows und Linux) können z. B. nur konstante
 // Bitrate, und der Browser meldet dann die ganze Einstellung als „nicht unterstützt“. Deshalb alle Varianten probieren.
 const MODES = [['variable', 'quality'], ['constant', 'quality'], ['variable', 'realtime'], ['constant', 'realtime']];
-async function findConfig(size, fps, q) {
-  return await findAt(size, fps, q) || (fps > 30 ? await findAt(size, 30, q) : null);
+async function findConfig(size, fps, q, accel = HW) {
+  if (accel === CPU) fps = Math.min(fps, 30);
+  return await findAt(size, fps, q, accel) || (fps > 30 ? await findAt(size, 30, q, accel) : null);
 }
-async function findAt(size, fps, q) {
+async function findAt(size, fps, q, accel) {
   const mb = Math.ceil(size.width / 16) * Math.ceil(size.height / 16);
   const level = LEVELS.find(l => mb <= l[0] && mb * fps <= l[1]);
   if (!level) return null;
   for (const profile of ['6400', '4d00', '42e0']) { // High, Main, Constrained Baseline
-    for (const [bitrateMode, latencyMode] of MODES) {
+    for (const [bitrateMode, latencyMode] of accel === CPU ? [...MODES].reverse() : MODES) { // CPU: „realtime“ zuerst, das ist sparsamer
       const cfg = { codec: `avc1.${profile}${level[2]}`, ...size, framerate: fps, bitrate: bitrate(size.width, size.height, fps, q),
-        bitrateMode, latencyMode, hardwareAcceleration: HW, avc: { format: 'avc' } };
+        bitrateMode, latencyMode, hardwareAcceleration: accel, avc: { format: 'avc' } };
       try { if ((await VideoEncoder.isConfigSupported(cfg)).supported) return cfg; } catch { /* nächste Variante */ }
     }
   }
@@ -81,7 +83,7 @@ function flush(final) {
   const out = seq === 0 ? new Uint8Array(head.byteLength + frag.byteLength) : frag;
   if (seq === 0) { out.set(head, 0); out.set(frag, head.byteLength); }
   pend = []; pendBytes = 0;
-  postMessage({ type: 'chunk', seq: seq++, data: out.buffer, duration: endTicks / TIMESCALE, dropped }, [out.buffer]);
+  postMessage({ type: 'chunk', seq: seq++, data: out.buffer, duration: endTicks / TIMESCALE, dropped, frames }, [out.buffer]);
 }
 
 let setupP = null;
@@ -89,6 +91,10 @@ const setup = (w, h) => (setupP ||= doSetup(w, h));
 async function doSetup(w, h) {
   for (const res of [opt.res, ...HEIGHTS.filter(x => x < opt.res)]) {
     config = await findConfig(fit(w, h, res), opt.fps, opt.quality);
+    if (config) break;
+  }
+  if (!config && opt.cpu) for (const res of HEIGHTS.filter(x => x <= Math.min(CPU_MAX, opt.res))) {
+    config = await findConfig(fit(w, h, res), opt.fps, opt.quality, CPU);
     if (config) break;
   }
   if (!config) { fail('nohw'); return false; }
@@ -162,7 +168,8 @@ onmessage = async ({ data: m }) => {
       if (i) await new Promise(r => setTimeout(r, 1500));
       for (const res of HEIGHTS) if (await findConfig({ width: res * 16 / 9, height: res }, m.fps, 'high')) ok.push(res);
     }
-    postMessage({ type: 'probe', heights: ok, api });
+    const cpu = api && !ok.length && !!(await findConfig({ width: 1920, height: 1080 }, 30, 'high', CPU));
+    postMessage({ type: 'probe', heights: ok, api, cpu });
   } else if (m.type === 'start') opt = m;
   else if (m.type === 'source') {
     releaseSource();

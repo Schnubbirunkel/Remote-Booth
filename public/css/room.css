@@ -51,6 +51,7 @@ body.room { overflow: hidden; }
 @media (pointer: coarse) { .side-tip { display: none; } }
 [data-vrec] { display: flex; flex-direction: column; gap: 10px; }
 #vrecBox .set-row > select { width: 160px; }
+.hint .cmd { display: block; margin: 8px 0; padding: 8px 10px; border-radius: 8px; background: rgba(4, 7, 13, .45); color: var(--text); font-size: 12px; overflow-wrap: anywhere; user-select: all; }
 .msg .who { font-size: 12px; color: var(--muted); font-weight: 600; }
 .msg .txt { background: var(--glass-2); padding: 8px 12px; border-radius: 14px; margin-top: 3px; white-space: pre-wrap; word-break: break-word; width: fit-content; max-width: 100%; }
 .msg.me .txt { background: var(--accent-2); color: #fff; margin-left: auto; }

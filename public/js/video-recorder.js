@@ -1,4 +1,4 @@
-// Optionale Videoaufnahme der eigenen Kamera. Encodiert wird lokal per Hardware (siehe video-worker.js),
+// Optionale Videoaufnahme der eigenen Kamera. Encodiert wird lokal per Hardware, auf Wunsch auch per CPU (siehe video-worker.js),
 // danach derselbe Weg wie beim Ton: IndexedDB → Upload-Warteschlange (+ optional Backup-Ordner).
 import * as idb from './idb.js';
 
@@ -16,7 +16,7 @@ const MIN_FREE = 700e6; // so viel Browser-Speicher bleibt für die Tonspur frei
 const newWorker = () => new Worker('/js/video-worker.js', { type: 'module' });
 const mainProcessor = () => 'MediaStreamTrackProcessor' in window;
 
-// Welche Auflösungen kann dieses Gerät per Hardware encodieren? { heights: [] = keine, api: Browser kann es grundsätzlich }
+// Welche Auflösungen kann dieses Gerät per Hardware encodieren? { heights: [] = keine, api: Browser kann es grundsätzlich, cpu: ginge auf der CPU }
 export function probeVideo(fps = 30) {
   return new Promise(resolve => {
     let w;
@@ -31,7 +31,7 @@ export function probeVideo(fps = 30) {
   });
 }
 
-// Ereignisse: 'started', 'chunk', 'failed' (detail: { code, message })
+// Ereignisse: 'started', 'chunk', 'slow' (Rechner kommt nicht hinterher), 'failed' (detail: { code, message })
 export class VideoRecorder extends EventTarget {
   constructor(opts) {
     super();
@@ -54,7 +54,7 @@ export class VideoRecorder extends EventTarget {
       });
     };
     this.worker.onerror = e => this._fail('encoder', e.message);
-    this.worker.postMessage({ type: 'start', res: this.res, quality: this.quality, fps: this.fps });
+    this.worker.postMessage({ type: 'start', res: this.res, quality: this.quality, fps: this.fps, cpu: this.cpu });
     this.setTrack(track);
   }
   // Kamera gewechselt, eingeschaltet oder ausgeschaltet (null)
@@ -87,6 +87,7 @@ export class VideoRecorder extends EventTarget {
       await idb.updateTrack(this.trackId, { chunks: this.chunks, duration: m.duration });
       if (this.writable) this.writeChain = this.writeChain.then(() => this.writable?.write(blob)).catch(err => { console.warn('Video-Backup', err); this.writable = null; });
       this.dispatchEvent(new Event('chunk'));
+      if (!this.slow && m.dropped > 60 && m.dropped > m.frames * 0.05) { this.slow = true; this.dispatchEvent(new Event('slow')); }
       if (m.seq % 10 === 0) {
         const e = await navigator.storage?.estimate?.().catch(() => null);
         if (e?.quota && e.quota - e.usage < MIN_FREE) this._fail('storage');

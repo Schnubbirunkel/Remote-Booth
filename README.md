@@ -16,7 +16,7 @@ Remote Booth is a small, self-hosted alternative to Riverside or Zencastr. It ru
 **Recording**
 - Video and audio call between up to 4 people, directly browser to browser (WebRTC)
 - **Every person is recorded locally in full quality** as a separate MP3 track (128/192/256 kbps). A shaky connection affects the call, not the recording
-- **Optional video recording** (off by default, set by the host per room): 720p, 1080p or 4K in three quality levels. Each camera is encoded on that person's device by the **hardware H.264 encoder** (current Chrome, Edge or Safari) – never on the CPU and never on the server. You get one MP4 per person including their own audio track, in sync, on the dashboard
+- **Optional video recording** (off by default, set by the host per room): 720p, 1080p or 4K in three quality levels. Each camera is encoded on that person's device by the **hardware H.264 encoder** (current Chrome, Edge or Safari) – never on the server. Without a hardware encoder only audio is recorded, unless that person turns on “Encode on the CPU” (up to 1080p). You get one MP4 per person including their own audio track, in sync, on the dashboard
 - Triple safety net: live backup in browser storage, optional backup into a local folder (Chrome/Edge) or automatic MP3 download, and continuous upload to the server that resumes after network or server outages
 - Movable and resizable video tiles, grid and focus view, screen sharing, chat with file sharing, markers during recording (key **K**)
 - Mobile-friendly room (portrait and landscape), power-saving mode for long recordings on battery
@@ -128,6 +128,7 @@ Data in the app data folder (`/data` in the container): `settings.json`, `rooms.
 
 - **Chrome / Edge / Opera** on a computer (recommended): all features including backup into a local folder (https only)
 - **Brave**: like Chrome; enable the folder backup under `brave://flags/#file-system-access-api`
+- **Video recording on Linux**: Chromium browsers ship with the hardware encoder turned off. Close the browser completely and start it with `--enable-features=AcceleratedVideoEncoder`. `chrome://gpu` should then show “Video Encode: Hardware accelerated”. This needs a VA-API driver that can encode (Intel, AMD). It does not currently work with Nvidia cards, because their VA-API driver only decodes
 - **Firefox / Safari**: everything except the folder backup – use “Automatically download a backup MP3” instead
 
 ## Adding a language

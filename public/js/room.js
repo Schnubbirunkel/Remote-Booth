@@ -8,7 +8,7 @@ import { locale, mountLangPicker } from './i18n.js';
 
 const roomId = location.pathname.split('/')[2];
 const myId = clientId();
-const prefs = Object.assign({ ec: true, ns: false, agc: false, bitrate: 192, autoDl: false, mic: '', cam: '', vres: 1080, vfps: 30, sres: 1080, sfps: 30, mirror: true, eco: false, vrecMe: true },
+const prefs = Object.assign({ ec: true, ns: false, agc: false, bitrate: 192, autoDl: false, mic: '', cam: '', vres: 1080, vfps: 30, sres: 1080, sfps: 30, mirror: true, eco: false, vrecMe: true, vrecCpu: false },
   JSON.parse(localStorage.getItem('ps_prefs') || '{}'));
 const savePrefs = () => localStorage.setItem('ps_prefs', JSON.stringify(prefs));
 
@@ -25,7 +25,7 @@ const uploader = new Uploader();
 // Optionale Videoaufnahme: Einstellung gilt für den ganzen Raum und wird vom Host festgelegt
 const videoUploader = new Uploader({ kind: 'video', gentle: () => !!rec });
 let roomVideo = { on: false, res: 1080, q: 'high' };
-let hwApi = true;
+let hwApi = true, cpuOk = false; // cpuOk: ohne Hardware-Encoder ginge es auf der CPU (nur mit eigenem Schalter)
 let hwHeights = null; // Auflösungen, die dieses Gerät per Hardware encodieren kann (null = noch nicht geprüft)
 let vrec = null, vrecTries = 0, vrecFailed = '', lastVideoId = null;
 let mctx = null; // AudioContext für Pegelanzeigen
@@ -1139,14 +1139,16 @@ async function stopLocal() {
 // ---------------- Videoaufnahme (optional) ----------------
 const recVideoCfg = () => recSession?.video || (roomVideo.on ? roomVideo : null);
 // Auflösung, die die Kamera für die Aufnahme mindestens liefern soll (0 = keine Videoaufnahme)
-const recRes = () => { const c = recVideoCfg(); return c?.on && prefs.vrecMe && hwHeights?.length ? Math.min(c.res, hwHeights[0]) : 0; };
+const useCpu = () => hwHeights?.length === 0 && cpuOk && prefs.vrecCpu;
+const recMax = () => hwHeights?.[0] || (useCpu() ? 1080 : 0);
+const recRes = () => { const c = recVideoCfg(); return c?.on && prefs.vrecMe ? Math.min(c.res, recMax()) : 0; };
 const vrecState = () => (vrec ? 'rec' : !recVideoCfg()?.on ? '' : !prefs.vrecMe ? 'off' : vrecBlocked() ? 'nohw' : '');
-const vrecBlocked = () => !!(recVideoCfg()?.on && (hwHeights?.length === 0 || vrecFailed === 'nohw'));
+const vrecBlocked = () => !!(recVideoCfg()?.on && ((hwHeights?.length === 0 && !useCpu()) || vrecFailed === 'nohw'));
 
 async function checkHw() {
   if (hwHeights || !roomVideo.on) return;
   const p = await probeVideo(effFps());
-  hwHeights = p.heights; hwApi = p.api;
+  hwHeights = p.heights; hwApi = p.api; cpuOk = !!p.cpu;
   renderVideoRec();
 }
 async function setRoomVideo(v, announce = false) {
@@ -1168,16 +1170,36 @@ async function saveRoomVideo(patch) {
 }
 // Bedienfeld für die Videoaufnahme: im Vorraum nur die Auflösung, in den Einstellungen auch Qualität und
 // Speicherbedarf. Der Host stellt ein, Gäste sehen vor dem Beitreten den Hinweis.
+const isLinuxChromium = () => /Linux|X11/.test(navigator.userAgent) && !/Android|CrOS/.test(navigator.userAgent) && /Chrome\//.test(navigator.userAgent);
+// Name der Grafikkarte, nur für den passenden Hinweis (Brave kann ihn verschleiern → dann leer oder falsch)
+let gpu = null;
+function gpuName() {
+  if (gpu != null) return gpu;
+  try {
+    const gl = document.createElement('canvas').getContext('webgl');
+    const ext = gl.getExtension('WEBGL_debug_renderer_info');
+    gpu = String(gl.getParameter(ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER) || '');
+    gl.getExtension('WEBGL_lose_context')?.loseContext();
+  } catch { gpu = ''; }
+  return gpu;
+}
 function vrecHint() {
   if (!roomVideo.on || !prefs.vrecMe) return '';
   if (hwHeights == null) return '<p class="set-note">Hardware-Encoder wird geprüft …</p>';
-  if (!hwHeights.length) {
+  if (!hwHeights.length && !useCpu()) {
+    const linux = hwApi && isLinuxChromium();
+    const nvidia = linux && /nvidia|geforce|quadro/i.test(gpuName());
+    // Chromium schaltet den Hardware-Encoder unter Linux ab Werk aus. Er läuft dort nur über VA-API,
+    // und der VA-API-Treiber für Nvidia kann bisher nur dekodieren.
+    const cmd = `${navigator.brave ? 'brave-browser' : /Edg\//.test(navigator.userAgent) ? 'microsoft-edge' : 'google-chrome'} --enable-features=AcceleratedVideoEncoder`;
     const fix = !hwApi ? 'Dieser Browser kann Video nicht per Hardware aufnehmen. Nimm Chrome, Edge oder Safari in einer aktuellen Version.'
-      : navigator.brave ? 'Brave meldet keinen Hardware-Encoder. Schalte unter brave://settings/system die Hardwarebeschleunigung ein und starte Brave neu. Steht danach unter brave://gpu bei „Video Encode“ nicht „Hardware accelerated“, nimm Chrome, Edge oder Safari.'
-        : 'Dein Browser meldet keinen Hardware-Encoder. Schalte in den Browser-Einstellungen unter „System“ die Hardwarebeschleunigung ein und starte ihn neu.';
-    return `<div class="hint"><span>Von dir wird nur der Ton aufgenommen.</span> <span>${fix}</span></div>`;
+      : nvidia ? 'Mit Nvidia-Karten können Browser unter Linux derzeit kein Video per Hardware encodieren.'
+        : linux ? 'Unter Linux ist der Hardware-Encoder ab Werk aus. Schließe den Browser ganz und starte ihn im Terminal mit diesem Befehl. Mit Nvidia-Karten geht es derzeit nicht.'
+          : 'Dein Browser meldet keinen Hardware-Encoder. Schalte in den Browser-Einstellungen unter „System“ die Hardwarebeschleunigung ein und starte ihn neu.';
+    const copy = linux && !nvidia ? `<code class="cmd">${cmd}</code><button type="button" class="btn sm" data-copycmd="${cmd}">Befehl kopieren</button>` : '';
+    return `<div class="hint"><span>Von dir wird nur der Ton aufgenommen.</span> <span>${fix}</span>${copy}</div>`;
   }
-  return hwHeights[0] < roomVideo.res ? `<p class="set-note">Dein Gerät schafft bis ${hwHeights[0]}p, damit wird deine Kamera aufgenommen.</p>` : '';
+  return recMax() < roomVideo.res ? `<p class="set-note">Dein Gerät schafft bis ${recMax()}p, damit wird deine Kamera aufgenommen.</p>` : '';
 }
 function renderVideoRec() {
   const lock = recSession ? 'disabled' : '';
@@ -1195,10 +1217,13 @@ function renderVideoRec() {
     }
     // Jede Person entscheidet selbst über die eigene Kamera (Host: in den Einstellungen)
     if (roomVideo.on && (full || !config.admin)) rows.push(sw('me', 'Meine Kamera aufnehmen', config.admin ? '' : `Der Host nimmt Video auf, ${resLabel(roomVideo.res)}`, prefs.vrecMe));
+    if (roomVideo.on && prefs.vrecMe && hwHeights?.length === 0 && cpuOk) rows.push(sw('cpu', 'Auf der CPU encodieren', 'Kostet Rechenleistung, höchstens 1080p mit 30 fps', prefs.vrecCpu));
     box.innerHTML = `<div class="set-list">${rows.join('')}</div>${vrecHint()}`;
+    const cp = $('[data-copycmd]', box);
+    if (cp) cp.onclick = async () => { await copyText(cp.dataset.copycmd); toast('Befehl kopiert'); };
     for (const el of $$('[data-vr]', box)) el.onchange = () => {
       const k = el.dataset.vr;
-      if (k === 'me') { prefs.vrecMe = el.checked; savePrefs(); renderVideoRec(); applyVideoQuality(); if (inStudio()) sendStatus(); }
+      if (k === 'me' || k === 'cpu') { prefs[k === 'me' ? 'vrecMe' : 'vrecCpu'] = el.checked; savePrefs(); renderVideoRec(); applyVideoQuality(); if (inStudio()) sendStatus(); }
       else saveRoomVideo({ [k]: k === 'on' ? el.checked : k === 'res' ? +el.value : el.value });
     };
   }
@@ -1213,10 +1238,11 @@ function syncVideoRec() {
   if (!track) return; // beginnt, sobald die Kamera eingeschaltet wird
   const v = vrec = new VideoRecorder({
     sessionId: recSession.sessionId, roomId, roomName: roomInfo.name, name: myName, clientId: myId, audioTrack: rec.trackId,
-    res: cfg.res, quality: cfg.q, fps: effFps(), serverNow, backupDir,
+    res: cfg.res, quality: cfg.q, fps: effFps(), cpu: useCpu(), serverNow, backupDir,
   });
   lastVideoId = v.trackId;
   v.addEventListener('chunk', () => videoUploader.kick());
+  v.addEventListener('slow', () => toast('Dein Rechner kommt mit dem Video nicht hinterher, es fehlen Bilder. Eine kleinere Auflösung hilft bei der nächsten Aufnahme.', { error: true, ms: 10000 }));
   v.addEventListener('failed', async e => {
     const { code } = e.detail;
     if (vrec === v) vrec = null;

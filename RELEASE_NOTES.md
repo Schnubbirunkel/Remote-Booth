@@ -1,13 +1,9 @@
-## Remote Booth 1.3.1
+## Remote Booth 1.4.0
 
-**Docker image:** `ghcr.io/schnubbirunkel/remote-booth:1.3.1` (amd64, arm64)
+**Docker image:** `ghcr.io/schnubbirunkel/remote-booth:1.4.0` (amd64, arm64)
 
-### Videoaufnahme / Video recording
-- **Hardware-Encoder werden zuverlässiger erkannt.** Bisher wurde nur eine einzige Einstellung (variable Bitrate) abgefragt, die viele Encoder nicht anbieten. Jetzt werden auch konstante Bitrate und weitere Varianten geprüft.
-  **Hardware encoders are detected more reliably.** Previously only one setting (variable bitrate) was tried, which many encoders do not offer. Constant bitrate and further variants are now checked too.
-- **Klarer Schalter „Video aufnehmen“** im Vorraum, in den Einstellungen und im Menü „Mehr“ im Studio. Die Auflösung erscheint erst, wenn er an ist.
-  **A clear “Record video” switch** in the lobby, the settings and the “More” menu in the studio. The resolution only appears once it is on.
-- **„Meine Kamera aufnehmen“**: Jede Person kann die Aufnahme der eigenen Kamera abschalten. Der Ton wird weiter aufgenommen.
-  **“Record my camera”**: everyone can turn off recording of their own camera. Audio is still recorded.
-- Findet der Browser keinen Hardware-Encoder, steht jetzt dabei, was zu tun ist (auch für Brave).
-  If the browser finds no hardware encoder, the message now says what to do (also for Brave).
+### Videoaufnahme ohne Hardware-Encoder / Video recording without a hardware encoder
+- Neuer Schalter **„Auf der CPU encodieren“** für Geräte ohne nutzbaren Hardware-Encoder, zum Beispiel Linux mit Nvidia-Karte. Jede Person entscheidet selbst, ab Werk ist er aus. Höchstens 1080p mit 30 fps. Gibt es einen Hardware-Encoder, wird weiter dieser benutzt.
+  New switch **“Encode on the CPU”** for devices without a usable hardware encoder, such as Linux with an Nvidia card. Everyone decides for themselves, off by default. 1080p at 30 fps at most. If there is a hardware encoder, it is still used.
+- Unter Linux ist der Hardware-Encoder in Chrome, Edge und Brave ab Werk aus. Der Hinweis im Vorraum zeigt jetzt den passenden Startbefehl zum Kopieren (Intel und AMD) oder sagt, dass es mit Nvidia derzeit nicht geht.
+  On Linux, Chrome, Edge and Brave ship with the hardware encoder turned off. The lobby now shows the matching start command to copy (Intel and AMD) or says that it does not currently work with Nvidia.
