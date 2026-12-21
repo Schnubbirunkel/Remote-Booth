@@ -133,6 +133,18 @@ async function tuneVideoSender(sender) {
     await sender.setParameters(prm);
   } catch (e) { console.warn('Video-Parameter', e); }
 }
+// Ohne Vorgabe sendet der Browser Sprache nur mit ~32 kbit/s. Bei knapper Leitung geht der Ton dem Bild vor.
+const CALL_AUDIO_BITRATE = 160e3;
+async function tuneAudioSender(sender) {
+  if (!sender) return;
+  try {
+    const prm = sender.getParameters();
+    if (!prm.encodings || !prm.encodings.length) return;
+    prm.encodings[0].maxBitrate = CALL_AUDIO_BITRATE;
+    prm.encodings[0].priority = 'high';
+    await sender.setParameters(prm);
+  } catch (e) { console.warn('Audio-Parameter', e); }
+}
 const camInfo = () => {
   const st = localStream?.getVideoTracks()[0]?.getSettings();
   return st && st.width ? `${st.width}×${st.height} · ${Math.round(st.frameRate || 0)} fps` : '';
@@ -483,7 +495,7 @@ class Peer {
           : st === 'disconnected' ? 'Verbindung unterbrochen …' : 'Verbinde …';
       }
       if (st === 'failed') this.pc.restartIce();
-      if (st === 'connected') { tuneVideoSender(this.videoSender); tuneScreenSender(this.screenSender); logCodec(this); }
+      if (st === 'connected') { tuneAudioSender(this.audioSender); tuneVideoSender(this.videoSender); tuneScreenSender(this.screenSender); logCodec(this); }
     };
     addTile(id, { name, local: false, stream: this.stream });
     tiles.get(id).conn.textContent = 'Verbinde …';
@@ -497,6 +509,7 @@ class Peer {
       const s = this.pc.addTrack(t, localStream);
       if (t.kind === 'audio') this.audioSender = s; else this.videoSender = s;
     }
+    tuneAudioSender(this.audioSender);
     if (screenStream) this.addScreen();
     preferH264(this.pc);
   }

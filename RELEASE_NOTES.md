@@ -1,7 +1,7 @@
-## Remote Booth 1.5.1
+## Remote Booth 1.5.2
 
-**Docker image:** `ghcr.io/schnubbirunkel/remote-booth:1.5.1` (amd64, arm64)
+**Docker image:** `ghcr.io/schnubbirunkel/remote-booth:1.5.2` (amd64, arm64)
 
-### Videoaufnahme / Video recording
-- **Die Videoaufnahme ist jetzt in jeder neuen Sitzung zuerst aus.** Bisher merkte sich ein Raum das Einschalten dauerhaft. Jetzt gilt es nur, bis alle den Raum verlassen haben. Auflösung und Qualität bleiben gespeichert.
-  **Video recording now starts switched off in every new session.** Until now, a room remembered it being on permanently. It now only applies until everyone has left the room. Resolution and quality are still remembered.
+### Ton im Gespräch / Call audio
+- **Der Ton im Gespräch läuft jetzt mit bis zu 160 kbit/s** statt mit rund 32 kbit/s und hat bei knapper Leitung Vorrang vor dem Bild. Alle Teilnehmer müssen die Seite dafür einmal neu laden. Die Aufnahme bleibt unverändert.
+  **Call audio now runs at up to 160 kbit/s** instead of about 32 kbit/s and takes priority over video when bandwidth is short. Every participant needs to reload the page once. Recordings are unchanged.
