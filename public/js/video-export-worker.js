@@ -4,7 +4,7 @@
 // Ein einzelner Durchlauf nutzt nur wenige Kerne. Deshalb verteilt dieser Worker Abschnitte auf mehrere Helfer (dieselbe Datei,
 // Nachricht „init“). Jeder Abschnitt beginnt mit einem Schlüsselbild, die fertigen Pakete werden in Reihenfolge angehängt.
 import { Input, UrlSource, MP4, QTFF, WEBM, MATROSKA, VideoSampleSink, Output, StreamTarget, Mp4OutputFormat, EncodedVideoPacketSource, EncodedPacket } from '/vendor/mediabunny.js';
-import { sceneAt, sceneFiles, compose } from './video-core.js';
+import { sceneAt, sceneFiles, fadeLevel, compose } from './video-core.js';
 
 const PART = 6 * 1024 * 1024;
 const KEY_S = 2, MAX_SEG = 16; // Schlüsselbild-Abstand und Abschnittslänge in Sekunden
@@ -176,7 +176,7 @@ async function createHelper(plan, config) {
         if (s) samples.push(s);
         list.push({ cam, frame: s ? { w: s.displayWidth, h: s.displayHeight, draw: (c, ...a) => s.draw(c, ...a) } : null });
       }
-      compose(g, width, height, list, title);
+      compose(g, width, height, list, title, fadeLevel(plan, at(i)));
       for (const s of samples) s.close();
       await encode(i, (i - from) % (KEY_S * fps) === 0);
       if (performance.now() - lastPost > 500) { lastPost = performance.now(); postMessage({ type: 'frame', done: i - from }); }

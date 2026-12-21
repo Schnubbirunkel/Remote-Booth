@@ -255,9 +255,91 @@ export function shotAt(list, t) {
 // Kameras, die für eine Perspektive gebraucht werden
 export const camsFor = (view, cams) => (view === 'grid' ? cams : cams.filter(c => c.key === view));
 
+// ---------- Bildblenden zu den Ton-Fades ----------
+// Ein Fade-out im Ton blendet das Bild nach Schwarz, ein Fade-in aus Schwarz, jeweils genauso lang. Ist daneben noch etwas
+// zu hören (jemand spricht weiter, Musik unter dem Gespräch), bleibt das Bild hell. Stumme Spuren zählen dabei nicht.
+const MIN_FADE = 0.25; // kürzere Fades sind nur gegen Knackser
+const loud = new WeakMap(); // Pegel lauter Stellen je Aufnahme, einmal berechnet
+const ramp = (c, t) => Math.max(0, Math.min(1, c.fi ? (t - c.start) / c.fi : 1, c.fo ? (c.start + c.len - t) / c.fo : 1));
+// ends: Ein- und Ausblenden des ganzen Exports in Sekunden. Ergebnis: { dips, gaps } für fadeLevel()
+export function buildFades(edl, sources, total, ends = {}) {
+  const clips = (edl.clips || []).filter(c => edl.tracks[c.lane] && !edl.tracks[c.lane].mute).map(c => {
+    const fi = Math.max(0, +c.fadeIn || 0), fo = Math.max(0, +c.fadeOut || 0), k = fi + fo > c.len ? c.len / (fi + fo) : 1;
+    return { start: c.start, len: c.len, in: c.in, src: c.src, fi: fi * k, fo: fo * k };
+  }).sort((x, y) => x.start - y.start);
+  const audible = (c, a, b) => {
+    const s = sources.get(c.src);
+    if (!s?.peaks.length) return true;
+    if (!loud.has(s.peaks)) { const v = s.peaks.filter(p => p > 0).sort(); loud.set(s.peaks, v[Math.floor(v.length * 0.95)] || 1); }
+    const lim = loud.get(s.peaks) * 0.2;
+    for (let k = Math.max(0, Math.floor((c.in + a - c.start) * s.pps)), e = Math.min(s.peaks.length, (c.in + b - c.start) * s.pps); k < e; k++) if (s.peaks[k] > lim) return true;
+    return false;
+  };
+  const dips = [];
+  for (const c of clips) for (const out of [false, true]) {
+    const len = out ? c.fo : c.fi;
+    if (len < MIN_FADE) continue;
+    const a = out ? c.start + c.len - len : c.start, b = a + len, parts = [c];
+    let bright = false;
+    for (const o of clips) {
+      if (o.start >= b) break;
+      if (o.start + o.len <= a) continue;
+      const x = Math.max(a, o.start), y = Math.min(b, o.start + o.len);
+      if (o === c || y - x < 0.05 || !audible(o, x, y)) continue;
+      // Blendet der andere Clip gerade in die Gegenrichtung, ist es eine Überblendung
+      const cross = out ? o.fi > MIN_FADE && o.start + o.fi > a && o.start < b : o.fo > MIN_FADE && o.start + o.len - o.fo < b && o.start + o.len > a;
+      if (cross) { bright = true; break; }
+      parts.push(o);
+    }
+    if (!bright) dips.push({ a, b, out, parts: parts.map(({ start, len, fi, fo }) => ({ start, len, fi, fo })) });
+  }
+  if (ends.fadeIn > 0) dips.push({ a: 0, b: ends.fadeIn, parts: [{ start: 0, len: total, fi: ends.fadeIn, fo: 0 }] });
+  if (ends.fadeOut > 0) dips.push({ a: Math.max(0, total - ends.fadeOut), b: total, parts: [{ start: 0, len: total, fi: 0, fo: ends.fadeOut }] });
+  // Nach einem Fade-out bleibt es schwarz, bis wieder etwas zu hören ist, vor einem Fade-in ab dem letzten Ton
+  const gaps = [];
+  const edge = (c, t, dir) => { // nächste hörbare Stelle des Clips ab t in Richtung dir
+    const s = sources.get(c.src), from = dir > 0 ? Math.max(t, c.start) : Math.min(t, c.start + c.len);
+    if (!s?.peaks.length || (dir > 0 ? c.fi : c.fo) >= MIN_FADE) return from;
+    audible(c, from, from); // Schwelle bereitstellen
+    const lim = loud.get(s.peaks) * 0.2, k0 = Math.floor((c.in + from - c.start) * s.pps), lo = Math.floor(c.in * s.pps), hi = Math.min(s.peaks.length, (c.in + c.len) * s.pps);
+    for (let k = dir > 0 ? k0 : k0 - 1; k >= lo && k < hi; k += dir) if (s.peaks[k] > lim) return c.start + k / s.pps - c.in;
+    return null;
+  };
+  for (const d of dips) {
+    if (d.out == null) continue;
+    const t = d.out ? d.b : d.a;
+    if (Math.max(...d.parts.map(c => (t >= c.start - EPS && t <= c.start + c.len + EPS ? ramp(c, t) : 0))) > 0.02) continue;
+    let x = d.out ? total : 0;
+    for (const c of clips) {
+      if (c.start >= (d.out ? x : t - EPS)) break;
+      if (c.start + c.len <= (d.out ? t + EPS : x)) continue;
+      const e = edge(c, t, d.out ? 1 : -1);
+      if (e != null) x = d.out ? Math.min(x, e) : Math.max(x, e);
+    }
+    if (Math.abs(x - t) > 0.01) gaps.push({ a: Math.min(x, t), b: Math.max(x, t) });
+  }
+  return { dips, gaps };
+}
+// Helligkeit des Bildes zur Schnittzeit t (0 = schwarz)
+export function fadeLevel({ fades, inserts }, t) {
+  let v = 1;
+  for (const d of fades.dips) {
+    if (t < d.a || t > d.b) continue;
+    let m = 0;
+    for (const c of d.parts) if (t >= c.start - EPS && t <= c.start + c.len + EPS) m = Math.max(m, ramp(c, t));
+    v = Math.min(v, m);
+  }
+  if (v > 0 && fades.gaps.some(g => t > g.a && t < g.b) && !inserts.some(i => t >= i.a && t < i.b)) v = 0;
+  return v;
+}
+
 // ---------- Bild zusammensetzen ----------
 // frames: Liste { cam, frame }, frame = { w, h, draw(g, sx, sy, sw, sh, dx, dy, dw, dh) } oder null
-export function compose(g, W, H, frames, title) {
+export function compose(g, W, H, frames, title, level = 1) {
+  if (level > 0.002) layout(g, W, H, frames, title);
+  if (level < 0.998) { g.fillStyle = `rgba(0,0,0,${1 - level})`; g.fillRect(0, 0, W, H); }
+}
+function layout(g, W, H, frames, title) {
   g.fillStyle = '#0b0e15';
   g.fillRect(0, 0, W, H);
   const n = frames.length;

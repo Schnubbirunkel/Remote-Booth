@@ -2,7 +2,7 @@
 // Der Ton-Schnitt weiß davon nichts: Das Bild wird immer aus den Ton-Clips abgeleitet (siehe video-core.js).
 import { $, $$, esc, api, toast, fmtTime, fmtBytes, modal, confirmDialog, icon } from './common.js';
 import { t as tr_ } from './i18n.js';
-import { buildCams, talkRanges, inTalk, anchorAt, insertAnchors, resolveInserts, buildShots, shotAt, sceneAt, compose } from './video-core.js';
+import { buildCams, talkRanges, inTalk, anchorAt, insertAnchors, resolveInserts, buildShots, shotAt, sceneAt, buildFades, fadeLevel, compose } from './video-core.js';
 
 const FPS = 30;
 const RATE = { std: 6e6, high: 12e6 }; // bei 1080p
@@ -32,7 +32,7 @@ export function setupVideo(ed) {
   $('#ovrow').after(strip);
   const cv = $('#vidCv'), g = cv.getContext('2d', { alpha: false }), sc = $('#camCv');
 
-  let open = false, dirty = true, cams = [], shots = [], segs = [], talk = [], inserts = [], uiKey = '';
+  let open = false, dirty = true, cams = [], shots = [], segs = [], talk = [], inserts = [], fades = { dips: [], gaps: [] }, uiKey = '';
   const players = new Map(); // Datei → { el, failed, image }
   const pref = v => { try { if (v === undefined) return localStorage.getItem('rb_video'); localStorage.setItem('rb_video', v); } catch { /* privat */ } return null; };
   const videos = () => ed.session.videos || [];
@@ -44,6 +44,7 @@ export function setupVideo(ed) {
     talk = talkRanges(cams);
     inserts = resolveInserts(ed.edl, ed.session.media);
     ({ segs, shots } = buildShots(ed.edl, cams, ed.sources, ed.total()));
+    fades = buildFades(ed.edl, ed.sources, ed.total());
     const keep = new Set([...cams.flatMap(c => c.videos.map(v => v.id)), ...inserts.map(i => 'm' + i.m.id)]);
     for (const [key, p] of players) if (!keep.has(key)) { p.el.removeAttribute('src'); p.el.load?.(); players.delete(key); }
     renderViews();
@@ -172,7 +173,7 @@ export function setupVideo(ed) {
     });
     if (waiting && cv.width === W && cv.height === H) return; // letztes Bild stehen lassen, bis das neue da ist
     if (cv.width !== W || cv.height !== H) { cv.width = W; cv.height = H; }
-    compose(g, W, H, frames, ed.session.name);
+    compose(g, W, H, frames, ed.session.name, fadeLevel({ fades, inserts }, t));
   }
 
   // ---------- Kameraspur über der Zeitachse ----------
@@ -411,6 +412,7 @@ export function setupVideo(ed) {
       const plan = { cams: buildCams(edl, ed.session), total, fps: FPS, height: opt.height, width: Math.round(opt.height * 16 / 9 / 2) * 2, bitrate: rate(opt), title: ed.session.name };
       plan.talk = talkRanges(plan.cams);
       plan.inserts = resolveInserts(edl, ed.session.media);
+      plan.fades = buildFades(edl, ed.sources, total, ed.exportFades); // samt Ein-/Ausblenden aus den Ton-Einstellungen
       plan.shots = buildShots(edl, plan.cams, ed.sources, total).shots.map(({ a, b, view }) => ({ a, b, view }));
       const { id } = await api(`/api/sessions/${sid}/render`, { method: 'POST', body: { edl } });
       j.id = id;
