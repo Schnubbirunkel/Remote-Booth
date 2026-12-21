@@ -318,7 +318,10 @@ function buildStudioChrome() {
     wsSend({ type: 'chat', text });
     $('#chatIn').value = '';
   };
-  window.addEventListener('resize', () => layoutTiles(false));
+  // Ändert sich die sichtbare Fläche (Fenstergröße, Seitenleiste, Bedienleiste), rücken die Kacheln mit
+  const areaObserver = new ResizeObserver(() => reflowTiles());
+  areaObserver.observe($('#stage'));
+  areaObserver.observe($('#side'));
   // Drehen des Geräts: Layout nach dem Umbau neu berechnen
   window.addEventListener('orientationchange', () => setTimeout(() => layoutTiles(true), 300));
   $('#sideClose').innerHTML = icon.x;
@@ -339,7 +342,6 @@ function showSide(open) {
   $('#side').classList.toggle('closed', !open);
   $('#sideBtn').classList.toggle('on', open);
   if (open) { renderPeople(); refreshBackups(); }
-  setTimeout(() => layoutTiles(false), 0);
 }
 function toggleLayout() {
   mainKey = null;
@@ -644,25 +646,62 @@ function applyPeerStatus(p) {
   setBadges(t, badges.join(''));
 }
 
-function stageRect() { return $('#stage').getBoundingClientRect(); }
+// Fläche, in der Kacheln zu sehen sind. Liegt die Seitenleiste über dem Bild (Tablet, Handy quer), zählt nur der Teil daneben;
+// verdeckt sie fast alles (Handy hochkant), bleibt es bei der ganzen Fläche.
+function visibleArea() {
+  const r = $('#stage').getBoundingClientRect();
+  const side = $('#side');
+  let width = r.width;
+  if (!side.classList.contains('closed')) {
+    const free = side.getBoundingClientRect().left - r.left;
+    if (free >= 200) width = Math.min(width, free);
+  }
+  return { width, height: r.height };
+}
 
-function applyFrac(t) {
-  const r = stageRect();
+const clamp = (v, min, max) => Math.max(min, Math.min(max, v));
+
+// Lage relativ zur Fläche r merken (Pixelwerte rein)
+const toFrac = (r, x, y, w, h) => ({ x: x / r.width, y: y / r.height, w: w / r.width, h: h / r.height, areaW: r.width, areaH: r.height });
+
+// Größte 16:9-Kachel, mittig
+function fillFrac(r) {
+  let w = r.width - 24, h = r.height - 24;
+  if (w / h > 16 / 9) w = h * 16 / 9; else h = w * 9 / 16;
+  return toFrac(r, (r.width - w) / 2, (r.height - h) / 2, w, h);
+}
+
+// Kachel platzieren. Hat sich die Fläche seitdem geändert, wird im selben Seitenverhältnis skaliert und nie über den Rand hinaus.
+function applyFrac(t, r = visibleArea()) {
   const f = t.frac;
-  t.el.style.left = f.x * r.width + 'px';
-  t.el.style.top = f.y * r.height + 'px';
-  t.el.style.width = f.w * r.width + 'px';
-  t.el.style.height = f.h * r.height + 'px';
+  const w0 = f.w * f.areaW, h0 = f.h * f.areaH;
+  const s = Math.min(r.width / f.areaW, r.height / f.areaH, r.width / w0, r.height / h0);
+  const w = w0 * s, h = h0 * s;
+  const x = clamp((f.x + f.w / 2) * r.width - w / 2, 0, r.width - w);
+  const y = clamp((f.y + f.h / 2) * r.height - h / 2, 0, r.height - h);
+  Object.assign(t.el.style, { left: x + 'px', top: y + 'px', width: w + 'px', height: h + 'px' });
+}
+
+// Sichtbare Fläche hat sich geändert: von Hand platzierte Kacheln behalten ihre Anordnung, sonst neu anordnen
+let mobileLayout = false;
+function reflowTiles() {
+  const list = [...tiles.values()];
+  const r = visibleArea();
+  if (!list.length || r.width < 10 || r.height < 10) return;
+  if (isMobile() || mobileLayout || !list.some(t => t.manual || t.max)) { layoutTiles(false); return; }
+  list.forEach(t => { if (t.max) t.frac = fillFrac(r); applyFrac(t, r); });
 }
 
 // Automatische Anordnung: Raster (gleich groß) oder Fokus (Gast groß, Rest klein)
 function layoutTiles(animate) {
   const list = [...tiles.values()];
   if (!list.length) return;
-  const r = stageRect();
-  if (r.width < 10) return;
+  const r = visibleArea();
+  if (r.width < 10 || r.height < 10) return;
   list.forEach(t => t.el.classList.toggle('anim', !!animate));
-  if (isMobile()) { layoutMobile(list, r); if (animate) setTimeout(() => list.forEach(t => t.el.classList.remove('anim')), 300); return; }
+  mobileLayout = isMobile();
+  if (mobileLayout) { layoutMobile(list, r); if (animate) setTimeout(() => list.forEach(t => t.el.classList.remove('anim')), 300); return; }
+  list.forEach(t => t.el.classList.remove('main', 'pip'));
   const gap = 18;
   if (layoutMode === 'spotlight' && list.length > 1) {
     const main = list.find(t => t.screen && !t.local) || list.find(t => t.screen) || list.find(t => !t.local) || list[0];
@@ -671,10 +710,11 @@ function layoutTiles(animate) {
     if (w / h > 16 / 9) w = h * 16 / 9; else h = w * 9 / 16;
     if (list.some(t => t.screen)) { w = Math.min(r.width - gap * 2 - Math.max(200, r.width * 0.2) - gap, w); h = w * 9 / 16; }
     const hasScreen = list.some(t => t.screen);
-    main.frac = { x: (hasScreen ? gap : (r.width - w) / 2) / r.width, y: (r.height - h) / 2 / r.height, w: w / r.width, h: h / r.height };
-    const sw = Math.max(200, r.width * 0.2), sh = sw * 9 / 16;
+    main.frac = toFrac(r, hasScreen ? gap : (r.width - w) / 2, (r.height - h) / 2, w, h);
+    // kleine Kacheln so weit verkleinern, dass alle übereinander in die Höhe passen
+    const sh = Math.min(Math.max(200, r.width * 0.2) * 9 / 16, (r.height - gap) / others.length - gap), sw = sh * 16 / 9;
     others.forEach((t, i) => {
-      t.frac = { x: (r.width - sw - gap) / r.width, y: (r.height - (sh + gap) * (i + 1)) / r.height, w: sw / r.width, h: sh / r.height };
+      t.frac = toFrac(r, r.width - sw - gap, r.height - (sh + gap) * (i + 1), sw, sh);
     });
     main.el.style.zIndex = ++zTop;
     others.forEach(t => (t.el.style.zIndex = ++zTop));
@@ -695,10 +735,10 @@ function layoutTiles(animate) {
       const rowW = inRow * w + (inRow - 1) * gap;
       const x = (r.width - rowW) / 2 + (i % cols) * (w + gap);
       const y = (r.height - totalH) / 2 + row * (h + gap);
-      t.frac = { x: x / r.width, y: y / r.height, w: w / r.width, h: h / r.height };
+      t.frac = toFrac(r, x, y, w, h);
     });
   }
-  list.forEach(t => { t.max = null; applyFrac(t); });
+  list.forEach(t => { t.max = null; t.manual = false; applyFrac(t, r); });
   if (animate) setTimeout(() => list.forEach(t => t.el.classList.remove('anim')), 300);
 }
 
@@ -712,16 +752,16 @@ function layoutMobile(list, r) {
     let main = (mainKey && tiles.get(mainKey)) || null;
     if (!main) main = list.find(t => t.screen && !t.local) || list.find(t => t.screen) || list.find(t => !t.local) || list[0];
     const others = list.filter(t => t !== main);
-    main.frac = { x: 0, y: 0, w: 1, h: 1 };
+    main.frac = toFrac(r, 0, 0, r.width, r.height);
     main.el.classList.add('main');
     main.el.style.zIndex = 5;
     const portrait = isPortrait();
-    const pw = portrait ? Math.min(150, r.width * 0.3) : Math.min(200, r.width * 0.22);
+    const pw = portrait ? Math.min(150, r.width * 0.3) : clamp(r.width * 0.22, 110, 200);
     const ph = portrait ? pw * 4 / 3 : pw * 9 / 16;
     others.forEach((t, i) => {
       t.el.classList.add('pip');
       const y = r.height - (ph + gap) * (i + 1) - 4;
-      t.frac = { x: (r.width - pw - gap - 4) / r.width, y: Math.max(gap, y) / r.height, w: pw / r.width, h: ph / r.height };
+      t.frac = toFrac(r, r.width - pw - gap - 4, Math.max(gap, y), pw, ph);
       t.el.style.zIndex = 10 + i;
     });
   } else {
@@ -733,10 +773,10 @@ function layoutMobile(list, r) {
       const row = Math.floor(i / cols), col = i % cols;
       const inRow = Math.min(cols, n - row * cols);
       const off = (r.width - (inRow * w + (inRow - 1) * gap)) / 2;
-      t.frac = { x: (off + col * (w + gap)) / r.width, y: (gap + row * (h + gap)) / r.height, w: w / r.width, h: h / r.height };
+      t.frac = toFrac(r, off + col * (w + gap), gap + row * (h + gap), w, h);
     });
   }
-  list.forEach(t => { t.max = null; applyFrac(t); });
+  list.forEach(t => { t.max = null; t.manual = false; applyFrac(t, r); });
 }
 
 // Ziehen zum Verschieben, Ecken zum Vergrößern, Doppelklick = maximieren
@@ -745,10 +785,10 @@ function makeDraggable(t) {
   let start = null;
   el.addEventListener('pointerdown', e => {
     if (e.button !== 0 || e.target.closest('.tools')) return;
-    el.style.zIndex = ++zTop;
+    // Die Hauptkachel auf dem Handy bleibt hinten, sonst verdeckt sie die kleinen Fenster
+    if (!(isMobile() && el.classList.contains('main'))) el.style.zIndex = ++zTop;
     const corner = e.target.dataset?.c || null;
-    const r = stageRect();
-    start = { x: e.clientX, y: e.clientY, l: el.offsetLeft, t: el.offsetTop, w: el.offsetWidth, h: el.offsetHeight, corner, r, ratio: el.offsetWidth / el.offsetHeight, moved: false, time: Date.now() };
+    start = { x: e.clientX, y: e.clientY, l: el.offsetLeft, t: el.offsetTop, w: el.offsetWidth, h: el.offsetHeight, corner, ratio: el.offsetWidth / el.offsetHeight, moved: false, time: Date.now() };
     el.setPointerCapture(e.pointerId);
     el.classList.add('dragging');
     e.preventDefault();
@@ -759,21 +799,27 @@ function makeDraggable(t) {
     if (!start.moved && Math.hypot(dx, dy) < 8) return; // kleine Wackler beim Antippen ignorieren
     if (isMobile() && el.classList.contains('main')) return; // Hauptkachel auf dem Handy bleibt fest
     start.moved = true;
-    const { r } = start;
+    const r = visibleArea();
     let { l, t: top, w, h } = start;
     if (!start.corner) {
-      l = Math.max(-w * 0.6, Math.min(r.width - w * 0.4, l + dx));
-      top = Math.max(0, Math.min(r.height - 40, top + dy));
+      w = Math.min(w, r.width); h = Math.min(h, r.height);
+      l = clamp(l + dx, 0, r.width - w);
+      top = clamp(top + dy, 0, r.height - h);
     } else {
-      const c = start.corner;
-      const minW = 160;
-      let nw = c.includes('e') ? w + dx : w - dx;
-      nw = Math.max(minW, Math.min(r.width, nw));
-      // Seitenverhältnis beibehalten (Shift = frei)
-      let nh = e.shiftKey ? Math.max(100, c.includes('s') ? h + dy : h - dy) : nw / start.ratio;
-      nh = Math.min(r.height, nh);
-      if (c.includes('w')) l = l + (w - nw);
-      if (c.includes('n')) top = top + (h - nh);
+      // Die gegenüberliegende Ecke bleibt stehen, bis zum Rand der sichtbaren Fläche ist Platz
+      const c = start.corner, right = l + w, bottom = top + h;
+      const maxW = c.includes('e') ? r.width - l : right;
+      const maxH = c.includes('s') ? r.height - top : bottom;
+      let nw = c.includes('e') ? w + dx : w - dx, nh;
+      if (e.shiftKey) { // Shift = freies Seitenverhältnis
+        nw = Math.min(maxW, Math.max(Math.min(160, w), nw));
+        nh = Math.min(maxH, Math.max(Math.min(100, h), c.includes('s') ? h + dy : h - dy));
+      } else {
+        nw = Math.min(maxW, maxH * start.ratio, Math.max(Math.min(w, Math.max(160, 100 * start.ratio)), nw));
+        nh = nw / start.ratio;
+      }
+      if (c.includes('w')) l = right - nw;
+      if (c.includes('n')) top = bottom - nh;
       w = nw; h = nh;
     }
     Object.assign(el.style, { left: l + 'px', top: top + 'px', width: w + 'px', height: h + 'px' });
@@ -786,8 +832,9 @@ function makeDraggable(t) {
       if (isMobile() && !el.classList.contains('main')) { mainKey = t.key; layoutMode = 'spotlight'; layoutTiles(true); }
       return;
     }
-    const r = start.r;
-    t.frac = { x: el.offsetLeft / r.width, y: el.offsetTop / r.height, w: el.offsetWidth / r.width, h: el.offsetHeight / r.height };
+    t.frac = toFrac(visibleArea(), el.offsetLeft, el.offsetTop, el.offsetWidth, el.offsetHeight);
+    t.manual = true;
+    t.max = null;
     start = null;
     el.classList.remove('dragging');
   };
@@ -798,11 +845,8 @@ function makeDraggable(t) {
     el.classList.add('anim');
     if (t.max) { t.frac = t.max; t.max = null; }
     else {
-      t.max = { ...t.frac };
-      const r = stageRect();
-      let w = r.width - 24, h = r.height - 24;
-      if (w / h > 16 / 9) w = h * 16 / 9; else h = w * 9 / 16;
-      t.frac = { x: (r.width - w) / 2 / r.width, y: (r.height - h) / 2 / r.height, w: w / r.width, h: h / r.height };
+      t.max = t.frac;
+      t.frac = fillFrac(visibleArea());
       el.style.zIndex = ++zTop;
     }
     applyFrac(t);

@@ -1,9 +1,11 @@
-## Remote Booth 1.4.0
+## Remote Booth 1.4.1
 
-**Docker image:** `ghcr.io/schnubbirunkel/remote-booth:1.4.0` (amd64, arm64)
+**Docker image:** `ghcr.io/schnubbirunkel/remote-booth:1.4.1` (amd64, arm64)
 
-### Videoaufnahme ohne Hardware-Encoder / Video recording without a hardware encoder
-- Neuer Schalter **„Auf der CPU encodieren“** für Geräte ohne nutzbaren Hardware-Encoder, zum Beispiel Linux mit Nvidia-Karte. Jede Person entscheidet selbst, ab Werk ist er aus. Höchstens 1080p mit 30 fps. Gibt es einen Hardware-Encoder, wird weiter dieser benutzt.
-  New switch **“Encode on the CPU”** for devices without a usable hardware encoder, such as Linux with an Nvidia card. Everyone decides for themselves, off by default. 1080p at 30 fps at most. If there is a hardware encoder, it is still used.
-- Unter Linux ist der Hardware-Encoder in Chrome, Edge und Brave ab Werk aus. Der Hinweis im Vorraum zeigt jetzt den passenden Startbefehl zum Kopieren (Intel und AMD) oder sagt, dass es mit Nvidia derzeit nicht geht.
-  On Linux, Chrome, Edge and Brave ship with the hardware encoder turned off. The lobby now shows the matching start command to copy (Intel and AMD) or says that it does not currently work with Nvidia.
+### Kamerafenster im Studio / Camera windows in the studio
+- **Kamerafenster bleiben immer im sichtbaren Bereich.** Sie lassen sich nicht mehr über den Rand hinausschieben oder größer ziehen als die freie Fläche.
+  **Camera windows always stay in the visible area.** They can no longer be moved past the edge or made larger than the free space.
+- Der Bereich passt sich an, wenn die Seitenleiste aufgeht oder sich die Fenstergröße ändert. Selbst angeordnete Fenster behalten dabei am Computer ihre Anordnung, statt zurückgesetzt zu werden.
+  The area adapts when the sidebar opens or the browser window is resized. On a computer, windows you arranged yourself keep their arrangement instead of being reset.
+- Auf dem Handy ragt das kleine Bild nicht mehr über den Rand und verschwindet nicht mehr, wenn man das große Bild antippt.
+  On phones, the small picture no longer sticks out over the edge or disappears when you tap the large one.
