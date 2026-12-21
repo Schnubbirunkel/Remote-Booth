@@ -1,12 +1,8 @@
 /* Textansicht und Helfer im Editor (Transkript, Pausen, Kapitel, Vorschläge) */
-.seg { display: inline-flex; gap: 2px; padding: 3px; border-radius: 10px; background: var(--panel-2); border: 1px solid var(--line); }
-.seg button { height: 26px; padding: 0 11px; border: 0; border-radius: 7px; background: transparent; color: var(--muted); font: 600 12.5px var(--font); cursor: pointer; }
-.seg button.active { background: var(--accent-2); color: #fff; }
-
 /* Die Textansicht liegt über der Zeitachse. Die Zeitachse behält so Größe, Zoom und Scrollposition. */
-#textView { grid-area: 1 / 1 / 3 / 3; z-index: 6; min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--bg); }
+#textView { grid-area: 1 / 1 / 3 / 3; z-index: 6; min-width: 0; min-height: 0; display: flex; flex-direction: column; background: #10151f; }
 .text-mode .zoomgrp { visibility: hidden; }
-.tv-bar { display: flex; align-items: center; gap: 8px; padding: 8px 16px; border-bottom: 1px solid var(--line); background: var(--bg-2); flex-wrap: wrap; }
+.tv-bar { display: flex; align-items: center; gap: 8px; padding: 10px 16px; border-bottom: 1px solid var(--line); background: var(--glass); flex-wrap: wrap; }
 .tv-bar .tv-link { background: none; border: 0; color: var(--accent); font: 12.5px var(--font); cursor: pointer; padding: 4px; }
 #tvInfo { font-size: 12.5px; color: var(--muted); }
 #tvMissing { font-size: 12.5px; color: var(--warn); }
@@ -35,14 +31,14 @@
 #aiJob svg { width: 12px; height: 12px; }
 
 /* Dialoge */
-.as-list { border: 1px solid var(--line); border-radius: 10px; max-height: 40vh; overflow: auto; }
+.as-list { border: 1px solid var(--line); border-radius: 14px; max-height: 40vh; overflow: auto; }
 .as-row { display: flex; align-items: center; gap: 10px; padding: 9px 12px; border-bottom: 1px solid var(--line); font-size: 13.5px; }
 .as-row:last-child { border-bottom: 0; }
 .as-row a { cursor: pointer; }
 .as-cuts { max-height: 55vh; }
 .as-cuts .as-row { align-items: flex-start; }
 .as-cuts .as-row > input { margin-top: 8px; }
-.as-cuts del { color: #ff8a96; }
+.as-cuts del { color: #ff9b94; }
 .as-meta { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); flex-wrap: wrap; }
 .as-sum { font-weight: 650; }
 .as-busy i { width: 8%; animation: pulse 1.6s infinite; }

@@ -139,13 +139,14 @@ function setupChrome() {
   $('#exportBtn').innerHTML = icon.download + '<span>Exportieren</span>';
   $('#backSkip').innerHTML = icon.skipBack; $('#fwdSkip').innerHTML = icon.skipFwd;
   $('#splitBtn').innerHTML = icon.scissors + '<span>Teilen</span>';
-  $('#cutBtn').innerHTML = icon.ripple + '<span>Ripple</span>';
-  $('#cutAllBtn').innerHTML = icon.rippleAll + '<span>Ripple alle</span>';
-  $('#delBtn').innerHTML = icon.trash + '<span>Lücke</span>';
+  $('#cutBtn').innerHTML = icon.ripple + '<span>Ausschneiden</span>';
+  $('#cutAllBtn').innerHTML = icon.rippleAll + '<span>In allen Spuren schneiden</span>';
+  $('#delBtn').innerHTML = icon.trash + '<span>Löschen, Lücke lassen</span>';
   $('#groupBtn').innerHTML = '<b style="font-size:13px">⛓</b><span>Gruppieren</span>';
-  $('#muteBtn').innerHTML = icon.volOff + '<span>Still</span>';
+  $('#muteBtn').innerHTML = icon.volOff + '<span>Bereich stillstellen</span>';
   $('#markBtn').innerHTML = icon.flag + '<span>Marker</span>';
   $('#bypassBtn').onclick = toggleBypass;
+  $('#masterBtn').innerHTML = '<b>Σ</b><span>Summe / Limiter</span>';
   $('#masterBtn').onclick = () => openFx('master');
   $('#normBtn').innerHTML = icon.norm + '<span>Normalisieren</span>';
   $('#normBtn').onclick = openNormalize;
@@ -191,7 +192,10 @@ function setupChrome() {
   $('#zoomOut').onclick = () => zoomBy(1 / 1.5);
   $('#fitBtn').onclick = () => { fitAll(); renderAll(); scroller.scrollLeft = 0; saveView(); };
   window.addEventListener('resize', () => { const old = LANE; updateLaneHeight(); if (old !== LANE) renderHeads(); renderAll(); });
-  $('#listBtn').onclick = () => document.body.classList.toggle('show-list');
+  $('#listBtn').innerHTML = icon.list + '<span>Notizen</span>';
+  $('#listBtn').onclick = () => showList(!document.body.classList.contains('show-list'));
+  if (localStorage.getItem('ps_list') === '1') { document.body.classList.add('show-list'); $('#listBtn').classList.add('on'); }
+  setupToolMenus();
   $('.tl-area').addEventListener('wheel', onWheel, { passive: false });
   $('#ovrow').addEventListener('wheel', onWheel, { passive: false });
   cv.addEventListener('pointerdown', onPointerDown);
@@ -200,6 +204,33 @@ function setupChrome() {
   cv.addEventListener('contextmenu', envContext);
   document.addEventListener('keydown', onKey);
   window.addEventListener('beforeunload', e => { if (saveTimer) { e.preventDefault(); e.returnValue = ''; } });
+}
+
+// Unterer Bereich mit Bearbeitungen, Exporten und Notizen; die Wahl bleibt gespeichert
+function showList(on) {
+  document.body.classList.toggle('show-list', on);
+  $('#listBtn').classList.toggle('on', on);
+  localStorage.setItem('ps_list', on ? '1' : '0');
+  window.dispatchEvent(new Event('resize')); // Zeitachse an die neue Höhe anpassen
+}
+// Aufklappmenüs der Werkzeugleiste unter ihrem Knopf ausrichten und nach der Auswahl schließen
+function setupToolMenus() {
+  $('#moreMenuBtn').innerHTML = icon.more;
+  for (const pop of $$('.toolpop')) {
+    const btn = $(`[popovertarget=${pop.id}]`);
+    pop.addEventListener('toggle', e => {
+      btn.classList.toggle('on', e.newState === 'open');
+      if (e.newState !== 'open') return;
+      const r = btn.getBoundingClientRect();
+      pop.style.top = r.bottom + 6 + 'px';
+      pop.style.left = Math.max(8, Math.min(r.left, innerWidth - pop.offsetWidth - 8)) + 'px';
+    });
+    pop.addEventListener('click', e => {
+      const path = e.composedPath(); // manche Knöpfe bauen beim Klick ihren Inhalt neu auf, e.target hängt dann nicht mehr im Dokument
+      if (path.some(x => x.localName === 'button') && !path.some(x => x.classList?.contains('heights'))) pop.hidePopover();
+    });
+  }
+  $('#addFile').addEventListener('change', () => $('#morePop').hidePopover());
 }
 
 function setZoomFromSlider() {
@@ -965,6 +996,7 @@ function pause() {
   playing = false; stopAt = null;
   for (const tr of tracks) { for (const p of tr.players.values()) p.el.pause(); tr.active = tr.next = null; }
   renderPlayBtn();
+  updateSelUi(); // „Teilen“ hängt an der Abspielposition
   saveView();
 }
 function seek(t, keepScroll) {
@@ -1182,10 +1214,11 @@ async function pollExport(initial = false) {
   if (j.state === 'done') {
     session = await api(`/api/sessions/${sid}`);
     renderExports();
-    // Kein automatischer Download – die Dateien liegen im Exportordner bzw. unten rechts in der Liste
+    showList(true);
+    // Kein automatischer Download – die Dateien liegen im Exportordner bzw. in der Liste unter der Zeitachse
     const where = j.results?.find(r => r.hostPath)?.hostPath;
     const took = j.elapsed ? ` (Dauer ${Math.floor(j.elapsed / 60000)}:${String(Math.floor(j.elapsed / 1000) % 60).padStart(2, '0')})` : '';
-    toast(where ? `Export fertig${took} – gespeichert in ${where.replace(/\/[^/]+$/, '')}` : `Export fertig${took} – unten rechts herunterladen.`, { ms: 8000 });
+    toast(where ? `Export fertig${took} – gespeichert in ${where.replace(/\/[^/]+$/, '')}` : `Export fertig${took} – unten herunterladen.`, { ms: 8000 });
     if (m) m.close();
   }
 }
@@ -1233,8 +1266,8 @@ function toggleBypass() {
 }
 function renderBypass() {
   const b = $('#bypassBtn');
-  b.innerHTML = `${icon.wave}<span>${fxBypass ? 'FX aus' : 'FX an'}</span>`;
-  b.classList.toggle('on', !fxBypass);
+  b.innerHTML = `${icon.wave}<span>${fxBypass ? 'Effekte einschalten' : 'Effekte ausschalten'}</span>`;
+  $('#mixMenuBtn').textContent = fxBypass ? 'Klang · Effekte aus' : 'Klang';
   b.title = 'Effekte im Vergleich ein/aus hören (B)';
 }
 

@@ -1,15 +1,17 @@
-## Remote Booth 1.2.0
+## Remote Booth 1.3.0
 
-**Docker image:** `ghcr.io/schnubbirunkel/remote-booth:1.2.0` (amd64, arm64)
+**Docker image:** `ghcr.io/schnubbirunkel/remote-booth:1.3.0` (amd64, arm64)
 
-### Text-Editing und KI, alles optional / Text editing and AI, all optional
-- **Textansicht im Editor** (Taste **T**): Wörter löschen schneidet die Aufnahme. Tonspuren und Text arbeiten am selben Schnitt, du kannst jederzeit wechseln, auch während der Wiedergabe.
-  **Text view in the editor** (key **T**): deleting words cuts the recording. Tracks and text share the same edit, switch at any time, even during playback.
-- Jede Spur wird einzeln transkribiert, Sprecher werden nie vermischt. Übersprechen wird ausgeblendet.
-  Every track is transcribed separately, speakers are never mixed up. Crosstalk is hidden.
-- **Assistent**: Pausen schneiden (ohne KI), Füllwörter finden, KI-Schnittvorschläge zum Prüfen, Kapitel. Kapitel stehen auch in der exportierten MP3.
-  **Assistant**: cut pauses (no AI), find filler words, AI cut suggestions to review, chapters. Chapters are also written into the exported MP3.
-- **Eigene KI** unter Einstellungen → KI: OpenAI, Groq, ElevenLabs, Deepgram, Mistral, Anthropic, Google Gemini oder ein eigener OpenAI-kompatibler Server. Ohne Einrichtung wird nichts gesendet.
-  **Your own AI** under Settings → AI: OpenAI, Groq, ElevenLabs, Deepgram, Mistral, Anthropic, Google Gemini or your own OpenAI-compatible server. Nothing is sent until you set it up.
-- OpenAI schaltet `whisper-1` am 26.02.2027 ab. Der Nachfolger liefert keine Wortzeiten, sie werden dann geschätzt. Groq, ElevenLabs und Deepgram liefern genaue Wortzeiten.
-  OpenAI shuts down `whisper-1` on 26 Feb 2027. Its successor has no word times, so they will be estimated. Groq, ElevenLabs and Deepgram deliver exact word times.
+### Neues Design / New design
+- **Glas-Oberfläche** im Stil von macOS für Startseite, Aufnahmeraum und Editor.
+  **Glass interface** in the style of macOS for dashboard, recording room and editor.
+- **Vorraum** mit nur noch Name, Mikrofon, Kamera und der Wahl, ob Video aufgenommen wird. Alles Weitere liegt unter „Einstellungen“ mit vier Bereichen (Ton, Bild, Sicherung, Allgemein), auch während des Gesprächs.
+  **Lobby** reduced to name, microphone, camera and whether video is recorded. Everything else is under “Settings” in four sections (audio, video, backup, general), also during the call.
+- **Voreinstellungen statt Einzelwerte** für das Bild im Call und das Teilen des Bildschirms. Über „Eigene Werte“ sind Auflösung und Bildrate weiter frei wählbar. Änderungen gelten sofort.
+  **Presets instead of single values** for call picture and screen sharing. “Custom” still offers every resolution and frame rate. Changes apply immediately.
+- **Studio** mit schwebender Bedienleiste. Die Seitenleiste ist beim Start zu, neue Nachrichten zeigt ein Punkt am Chat-Knopf.
+  **Studio** with a floating control bar. The sidebar starts closed, a dot on the chat button shows new messages.
+- **Startseite**: Umbenennen, Löschen und Spur-Downloads stecken im Menü „…“.
+  **Dashboard**: rename, delete and track downloads moved into the “…” menu.
+- **Editor**: seltene Werkzeuge liegen in den Menüs „Bearbeiten“, „Klang“ und „…“. Bearbeitungen, Exporte und Notizen lassen sich über „Notizen“ einblenden. Alle Tastenkürzel bleiben gleich.
+  **Editor**: less common tools moved into the menus “Edit”, “Sound” and “…”. Edits, exports and notes open with “Notes”. All keyboard shortcuts are unchanged.

@@ -134,13 +134,13 @@ export async function openSettings() {
       <fieldset class="col st-group"><legend>KI (optional)</legend>
         <div class="row"><span class="muted st-note grow">Eigener Zugang für Transkription, Kapitel und Schnittvorschläge im Editor.</span><button type="button" class="btn sm" data-ai>KI einrichten …</button></div>
       </fieldset>
-      <fieldset class="col st-group"><legend>Passwort</legend>
+      <details class="st-group"><summary>Passwort ändern</summary><div class="col">
         ${s.passwordFromEnv ? '<p class="muted">Das Passwort ist über die Umgebungsvariable APP_PASSWORD festgelegt und lässt sich hier nicht ändern.</p>' : `
         ${s.hasPassword ? '<label class="field">Aktuelles Passwort<input type="password" data-cur autocomplete="current-password"></label>' : ''}
         <label class="field">Neues Passwort<input type="password" data-new autocomplete="new-password"></label>
         <label class="field">Neues Passwort wiederholen<input type="password" data-new2 autocomplete="new-password"></label>
         <p class="muted st-note">Leer lassen, um das Passwort nicht zu ändern.</p>`}
-      </fieldset>
+      </div></details>
       <p class="muted st-note">Remote Booth ${esc(s.version)}</p>
     </div>
     <div class="row" style="justify-content:flex-end;margin-top:16px;gap:8px">

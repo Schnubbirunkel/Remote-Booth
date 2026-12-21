@@ -79,6 +79,69 @@ export function confirmDialog(text, { ok = 'OK', cancel = 'Abbrechen', danger = 
   });
 }
 
+// Kurze Texteingabe im eigenen Dialog; liefert null bei Abbruch
+export function promptDialog(title, value = '', { ok = 'Speichern' } = {}) {
+  return new Promise(resolve => {
+    let result = null;
+    const m = modal(`<h2>${esc(title)}</h2><form class="col" style="gap:20px"><input type="text" maxlength="80" aria-label="${esc(title)}">
+      <div class="row" style="justify-content:flex-end"><button type="button" class="btn" data-x>Abbrechen</button><button class="btn primary">${esc(ok)}</button></div></form>`,
+    { onClose: () => resolve(result) });
+    const input = m.querySelector('input');
+    input.value = value; input.focus(); input.select();
+    m.querySelector('[data-x]').onclick = () => m.close();
+    m.querySelector('form').onsubmit = e => { e.preventDefault(); result = input.value.trim() || null; m.close(); };
+  });
+}
+
+// Aufklappmenü an einem Knopf. Einträge: { icon, label, sub, href, onClick, danger }, { title } oder '-' (Trennlinie).
+// raw = Beschriftung ist ein Name und wird nicht übersetzt
+let closeOpenMenu = null;
+export function openMenu(anchor, items) {
+  const again = closeOpenMenu?.anchor === anchor;
+  closeOpenMenu?.();
+  if (again) return; // zweiter Klick auf denselben Knopf schließt nur
+  const el = document.createElement('div');
+  el.className = 'menu';
+  el.setAttribute('role', 'menu');
+  for (const it of items.filter(Boolean)) {
+    if (it === '-') { el.appendChild(document.createElement('hr')); continue; }
+    if (it.title) { const d = document.createElement('div'); d.className = 'ttl'; d.textContent = it.title; el.appendChild(d); continue; }
+    const b = document.createElement(it.href ? 'a' : 'button');
+    b.setAttribute('role', 'menuitem');
+    if (it.href) b.href = it.href;
+    if (it.danger) b.className = 'danger';
+    b.innerHTML = `${it.icon || ''}<span${it.raw ? ' translate="no"' : ''}>${esc(it.label)}</span>${it.sub ? `<span class="sub">${esc(it.sub)}</span>` : ''}`;
+    b.addEventListener('click', () => { close(); it.onClick?.(); });
+    el.appendChild(b);
+  }
+  document.body.appendChild(el);
+  const a = anchor.getBoundingClientRect(), w = el.offsetWidth, h = el.offsetHeight;
+  el.style.left = Math.max(8, Math.min(innerWidth - w - 8, a.right - w)) + 'px';
+  el.style.top = (a.bottom + 6 + h <= innerHeight - 8 ? a.bottom + 6 : Math.max(8, a.top - h - 6)) + 'px';
+  const outside = e => { if (!el.contains(e.target) && !anchor.contains(e.target)) close(); };
+  const onKey = e => {
+    if (e.key === 'Escape') { e.stopPropagation(); close(); anchor.focus(); return; }
+    const list = [...el.querySelectorAll('[role=menuitem]')], i = list.indexOf(document.activeElement);
+    if (e.key === 'ArrowDown') { e.preventDefault(); list[(i + 1) % list.length]?.focus(); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); list[(i - 1 + list.length) % list.length]?.focus(); }
+  };
+  function close() {
+    el.remove();
+    anchor.setAttribute('aria-expanded', 'false');
+    document.removeEventListener('pointerdown', outside, true);
+    document.removeEventListener('keydown', onKey, true);
+    window.removeEventListener('resize', close);
+    closeOpenMenu = null;
+  }
+  close.anchor = anchor;
+  closeOpenMenu = close;
+  anchor.setAttribute('aria-haspopup', 'menu');
+  anchor.setAttribute('aria-expanded', 'true');
+  document.addEventListener('pointerdown', outside, true);
+  document.addEventListener('keydown', onKey, true);
+  window.addEventListener('resize', close);
+}
+
 export async function copyText(text) {
   try { await navigator.clipboard.writeText(text); return true; } catch {
     const ta = document.createElement('textarea'); ta.value = text; document.body.appendChild(ta); ta.select();
@@ -126,6 +189,11 @@ export const icon = {
   skipBack: P('<path d="M11 19l-9-7 9-7zM22 19l-9-7 9-7z"/>'),
   skipFwd: P('<path d="M13 19l9-7-9-7zM2 19l9-7-9-7z"/>'),
   wave: P('<path d="M2 12h2M6 8v8M10 4v16M14 7v10M18 10v4M22 12h0"/>'),
+  more: '<svg viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.9"/><circle cx="12" cy="12" r="1.9"/><circle cx="19" cy="12" r="1.9"/></svg>',
+  list: P('<path d="M8 6h13M8 12h13M8 18h9M3.5 6h.01M3.5 12h.01M3.5 18h.01"/>'),
+  chevron: P('<path d="M9 6l6 6-6 6"/>'),
+  headphones: P('<path d="M3 18v-6a9 9 0 0 1 18 0v6"/><path d="M21 19a2 2 0 0 1-2 2h-1v-7h3zM3 19a2 2 0 0 0 2 2h1v-7H3z"/>'),
+  people: P('<circle cx="9" cy="8" r="4"/><path d="M2 21a7 7 0 0 1 14 0M16 4.2a4 4 0 0 1 0 7.6M18 15a7 7 0 0 1 4 6"/>'),
   x: P('<path d="M18 6L6 18M6 6l12 12"/>'),
   wand: P('<path d="M4 20L15 9M14 4v4M12 6h4M19 11v4M17 13h4M19 3v2M18 4h2"/>'),
   ripple: P('<path d="M3 6h7M3 18h18M14 6h7M10 3v6M14 3v6"/><path d="M17 12H7m3-3-3 3 3 3"/>'),

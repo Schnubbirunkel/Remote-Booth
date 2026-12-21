@@ -1,10 +1,10 @@
 // Aufnahmeraum: Videocall (WebRTC, Peer-to-Peer), lokale MP3-Aufnahme je Teilnehmer,
 // frei verschiebbare/skalierbare Videokacheln, Chat, Backups.
-import { $, $$, esc, api, toast, fmtTime, fmtBytes, clientId, modal, confirmDialog, copyText, downloadBlob, icon, logoHtml } from './common.js';
+import { $, $$, esc, api, toast, fmtTime, fmtBytes, clientId, modal, confirmDialog, openMenu, copyText, downloadBlob, icon, logoHtml } from './common.js';
 import { TrackRecorder, Uploader } from './recorder.js';
 import { VideoRecorder, probeVideo, gbPerHour, resLabel, VIDEO_RES, VIDEO_QUALITY } from './video-recorder.js';
 import * as idb from './idb.js';
-import { locale } from './i18n.js';
+import { locale, mountLangPicker } from './i18n.js';
 
 const roomId = location.pathname.split('/')[2];
 const myId = clientId();
@@ -41,42 +41,33 @@ async function init() {
     return;
   }
   document.title = `${roomInfo.name} · Remote Booth`;
-  $('#verInfo').textContent = 'Version ' + (config.version || '?');
   $('#roomTitle').textContent = roomInfo.name;
   $('#nameIn').value = myName;
-  $('#optEc').checked = prefs.ec; $('#optNs').checked = prefs.ns; $('#optAgc').checked = prefs.agc;
-  $('#bitrateSel').value = String(prefs.bitrate);
-  $('#vresSel').value = String(prefs.vres); $('#vfpsSel').value = String(prefs.vfps);
-  $('#optMirror').checked = prefs.mirror;
-  $('#optEco').checked = prefs.eco;
-  $('#optEco').onchange = () => { prefs.eco = $('#optEco').checked; savePrefs(); applyVideoQuality(); };
-  $('#optMirror').onchange = () => setMirror($('#optMirror').checked);
+  $('#pvMicIcon').innerHTML = icon.mic;
+  $('#tipIcon').innerHTML = icon.headphones;
+  // Kein Ordner-Backup möglich → Backup-MP3 standardmäßig herunterladen
+  if (backupBlocked() && !prefs.autoDlTouched) { prefs.autoDl = true; savePrefs(); }
   applyMirror();
-  $('#vresSel').onchange = $('#vfpsSel').onchange = () => { readLobbyPrefs(); applyVideoQuality(); };
-  $('#optAutoDl').checked = prefs.autoDl;
-  $('#optAutoDl').addEventListener('change', () => { prefs.autoDlTouched = true; readLobbyPrefs(); });
+  renderLobbySettings();
   if (!window.isSecureContext) {
     toast('Mikrofon/Kamera brauchen HTTPS (oder localhost). Siehe Anleitung.', { error: true, ms: 15000 });
   }
   if (roomInfo.video) roomVideo = roomInfo.video;
   renderVideoRec();
   await checkHw();
-  setupBackupButton();
-  for (const id of ['optEc', 'optNs', 'optAgc']) $('#' + id).onchange = () => { readLobbyPrefs(); startPreview(); };
-  $('#micSel').onchange = () => { prefs.mic = $('#micSel').value; savePrefs(); startPreview(); };
-  $('#camSel').onchange = () => { prefs.cam = $('#camSel').value; savePrefs(); startPreview(); };
-  $('#joinBtn').onclick = join;
-  $('#nameIn').addEventListener('keydown', e => { if (e.key === 'Enter') join(); });
+  $('#micSel').onchange = () => { prefs.mic = $('#micSel').value; savePrefs(); applyLater(startPreview); };
+  $('#camSel').onchange = () => { prefs.cam = $('#camSel').value; savePrefs(); applyLater(startPreview); };
+  $('#lobbySettings').onclick = openSettings;
+  $('#joinForm').onsubmit = e => { e.preventDefault(); join(); };
   await startPreview();
   uploader.kick(); // evtl. Reste aus früheren Sitzungen hochladen
   videoUploader.kick();
 }
 
-function readLobbyPrefs() {
-  prefs.vres = +$('#vresSel').value; prefs.vfps = +$('#vfpsSel').value;
-  prefs.ec = $('#optEc').checked; prefs.ns = $('#optNs').checked; prefs.agc = $('#optAgc').checked;
-  prefs.bitrate = +$('#bitrateSel').value; prefs.autoDl = $('#optAutoDl').checked;
-  savePrefs();
+// Zeile unter „Raum betreten“: zeigt auf einen Blick, womit aufgenommen wird
+function renderLobbySettings() {
+  const sum = [`Bild ${effRes()}p`, `Ton ${prefs.bitrate} kbit/s`, prefs.eco ? 'Energiesparen' : ''].filter(Boolean).join(' · ');
+  $('#lobbySettings').innerHTML = `${icon.settings}<span class="grow"><b>Einstellungen</b><small>${sum}</small></span>${icon.chevron}`;
 }
 
 // ---------------- Medien ----------------
@@ -162,11 +153,10 @@ function applyMirror() {
 }
 function setMirror(on) {
   prefs.mirror = on; savePrefs(); applyMirror();
-  const cb = $('#optMirror'); if (cb) cb.checked = on;
 }
 function updateCamInfo() {
-  const el = $('#pvRes');
-  if (el) el.textContent = camInfo();
+  const el = $('[data-caminfo]');
+  if (el) el.textContent = camInfo() || '–';
 }
 
 async function getMedia() {
@@ -248,31 +238,13 @@ function levelOf(stream) {
 }
 
 // ---------------- Backup-Ordner ----------------
-function setupBackupButton() {
-  const btn = $('#backupBtn');
-  const supported = 'showDirectoryPicker' in window;
-  const render = () => {
-    btn.innerHTML = `${icon.folder}<span>${backupDir ? 'Backup-Ordner: ' + esc(backupDir.name) : 'Backup-Ordner auf diesem Rechner wählen'}</span>`;
-    btn.classList.toggle('on', !!backupDir);
-  };
-  render();
-  if (!supported) {
-    btn.disabled = true;
-    const tail = ' Die Sicherung im Browser-Speicher läuft trotzdem, und mit dem Schalter darunter wird sie nach jeder Aufnahme automatisch als MP3 heruntergeladen.';
-    let why;
-    if (!window.isSecureContext) why = 'Gesperrt, weil die Seite nicht über https geöffnet ist. Bitte die https-Adresse (z. B. https://podcast.deine-domain.de) statt der IP-Adresse verwenden.';
-    else if (navigator.brave) why = 'Brave hat diese Funktion standardmäßig abgeschaltet: brave://flags/#file-system-access-api aufrufen, auf „Enabled“ stellen, Brave neu starten.';
-    else if (/Android|iPhone|iPad/i.test(navigator.userAgent)) why = 'Auf Smartphones/Tablets nicht verfügbar.';
-    else why = 'Dein Browser kann nicht direkt in einen Ordner schreiben – das geht in Chrome, Edge und Opera am Computer (nicht in Firefox und Safari).';
-    $('#backupHint').textContent = why + tail;
-    btn.title = why;
-    if (!prefs.autoDlTouched) { $('#optAutoDl').checked = true; prefs.autoDl = true; }
-    return;
-  }
-  $('#backupHint').textContent = 'Zusätzlich zur Browser-Sicherung wird jede Aufnahme live in diesen Ordner geschrieben.';
-  btn.onclick = async () => {
-    try { backupDir = await window.showDirectoryPicker({ id: 'podcast-backup', mode: 'readwrite' }); render(); } catch { /* abgebrochen */ }
-  };
+// Warum dieser Browser nicht direkt in einen Ordner schreiben kann ('' = es geht)
+function backupBlocked() {
+  if ('showDirectoryPicker' in window) return '';
+  if (!window.isSecureContext) return 'Gesperrt, weil die Seite nicht über https geöffnet ist. Bitte die https-Adresse (z. B. https://podcast.deine-domain.de) statt der IP-Adresse verwenden.';
+  if (navigator.brave) return 'Brave hat diese Funktion standardmäßig abgeschaltet: brave://flags/#file-system-access-api aufrufen, auf „Enabled“ stellen, Brave neu starten.';
+  if (/Android|iPhone|iPad/i.test(navigator.userAgent)) return 'Auf Smartphones/Tablets nicht verfügbar.';
+  return 'Dein Browser kann nicht direkt in einen Ordner schreiben – das geht in Chrome, Edge und Opera am Computer (nicht in Firefox und Safari).';
 }
 
 // ---------------- Raum betreten ----------------
@@ -281,13 +253,12 @@ async function join() {
   if (!myName) { $('#nameIn').focus(); toast('Bitte einen Namen eingeben.'); return; }
   if (!localStream) { await startPreview(); if (!localStream) return; }
   localStorage.setItem('ps_name', myName);
-  readLobbyPrefs();
   ensureMctx();
   previewMeterStop && previewMeterStop();
   $('#lobby').classList.add('hidden');
   $('#studio').classList.remove('hidden');
   buildStudioChrome();
-  if (isMobile()) { layoutMode = 'spotlight'; $('#side').classList.add('closed'); }
+  if (isMobile()) layoutMode = 'spotlight';
   addTile('me', { name: myName, local: true, stream: localStream });
   layoutTiles(true);
   connectWs();
@@ -300,7 +271,7 @@ function buildStudioChrome() {
   $('#homeLink').innerHTML = logoHtml + '<span class="hide-sm">Remote Booth</span>';
   if (!config.admin) $('#homeLink').removeAttribute('href');
   $('#roomName').textContent = roomInfo.name;
-  $('#inviteBtn').innerHTML = icon.link + '<span>Einladungslink kopieren</span>';
+  $('#inviteBtn').innerHTML = icon.link + '<span>Einladen</span>';
   $('#inviteBtn').onclick = async () => { await copyText(`${location.origin}/r/${roomId}`); toast('Link kopiert – an deinen Gast schicken.'); };
   $('#markerBtn').innerHTML = icon.flag;
   $('#screenBtn').innerHTML = icon.screen;
@@ -310,8 +281,7 @@ function buildStudioChrome() {
   $('#attachBtn').onclick = () => $('#chatFile').click();
   $('#chatFile').onchange = () => { for (const f of $('#chatFile').files) uploadChatFile(f); $('#chatFile').value = ''; };
   setupChatDrop();
-  $('#layoutBtn').innerHTML = icon.grid;
-  $('#settingsBtn').innerHTML = icon.settings;
+  $('#moreBtn').innerHTML = icon.more;
   $('#sideBtn').innerHTML = icon.chat;
   $('#leaveBtn').innerHTML = icon.leave;
   renderMicCam();
@@ -320,15 +290,23 @@ function buildStudioChrome() {
   $('#camBtn').onclick = toggleCam;
   $('#recBtn').onclick = onRecClick;
   $('#markerBtn').onclick = setMarker;
-  $('#layoutBtn').onclick = () => { mainKey = null; layoutMode = layoutMode === 'grid' ? 'spotlight' : 'grid'; layoutTiles(true); toast(layoutMode === 'grid' ? 'Raster-Ansicht' : 'Fokus-Ansicht'); };
-  $('#settingsBtn').onclick = openSettings;
-  $('#sideBtn').onclick = () => { $('#side').classList.toggle('closed'); setTimeout(() => layoutTiles(false), 0); };
+  $('#moreBtn').onclick = e => openMenu(e.currentTarget, [
+    layoutMode === 'grid' ? { icon: icon.maximize, label: 'Fokus-Ansicht', onClick: toggleLayout } : { icon: icon.grid, label: 'Raster-Ansicht', onClick: toggleLayout },
+    { icon: icon.link, label: 'Einladungslink kopieren', onClick: () => $('#inviteBtn').click() },
+    '-',
+    { icon: icon.settings, label: 'Einstellungen', onClick: openSettings },
+  ]);
+  $('#sideBtn').onclick = () => {
+    const unread = $('#sideBtn').classList.contains('unread');
+    showSide($('#side').classList.contains('closed'));
+    if (unread) $('.tabs button[data-tab=chat]').click();
+  };
   $('#leaveBtn').onclick = leave;
   for (const b of $$('.tabs button')) b.onclick = () => {
     $$('.tabs button').forEach(x => x.classList.toggle('active', x === b));
     $$('.tabpane').forEach(p => p.classList.toggle('hidden', p.dataset.pane !== b.dataset.tab));
     if (b.dataset.tab === 'backups') refreshBackups();
-    if (b.dataset.tab === 'chat') { b.textContent = 'Chat'; $('#chatIn').focus(); }
+    if (b.dataset.tab === 'chat') { b.textContent = 'Chat'; $('#sideBtn').classList.remove('unread'); $('#chatIn').focus(); }
   };
   $('#chatForm').onsubmit = e => {
     e.preventDefault();
@@ -341,7 +319,7 @@ function buildStudioChrome() {
   // Drehen des Geräts: Layout nach dem Umbau neu berechnen
   window.addEventListener('orientationchange', () => setTimeout(() => layoutTiles(true), 300));
   $('#sideClose').innerHTML = icon.x;
-  $('#sideClose').onclick = () => { $('#side').classList.add('closed'); setTimeout(() => layoutTiles(false), 0); };
+  $('#sideClose').onclick = () => showSide(false);
   window.addEventListener('beforeunload', e => {
     if (rec || [uploader, videoUploader].some(u => Object.values(u.progress).some(p => !p.finalized))) { e.preventDefault(); e.returnValue = ''; }
   });
@@ -352,6 +330,18 @@ function buildStudioChrome() {
     else if (e.key === 'k' || e.key === 'K') setMarker();
   });
   for (const u of [uploader, videoUploader]) u.addEventListener('progress', () => { renderUploadBadge(); sendStatusSoon(); refreshBackupsSoon(); });
+}
+
+function showSide(open) {
+  $('#side').classList.toggle('closed', !open);
+  $('#sideBtn').classList.toggle('on', open);
+  if (open) { renderPeople(); refreshBackups(); }
+  setTimeout(() => layoutTiles(false), 0);
+}
+function toggleLayout() {
+  mainKey = null;
+  layoutMode = layoutMode === 'grid' ? 'spotlight' : 'grid';
+  layoutTiles(true);
 }
 
 // ---------------- WebSocket ----------------
@@ -623,8 +613,6 @@ function updateLocalTile() {
   if (t.video.srcObject !== localStream) { t.video.srcObject = localStream; t.video.play().catch(() => {}); }
   const badges = [];
   if (rec) badges.push(`<span class="badge rec"><span class="dot pulse"></span>REC</span>`);
-  const up = myUploadText();
-  if (up) badges.push(`<span class="badge ${up.ok ? 'ok' : ''}">${esc(up.text)}</span>`);
   setBadges(t, badges.join(''));
 }
 
@@ -649,7 +637,7 @@ function applyPeerStatus(p) {
   t.micoff.classList.toggle('hidden', s.mic !== false);
   const badges = [];
   if (s.rec) badges.push(`<span class="badge rec"><span class="dot pulse"></span>REC</span>`);
-  if (s.upload) badges.push(`<span class="badge ${s.uploadOk ? 'ok' : ''}">${esc(s.upload)}</span>`);
+  if (s.upload && !(s.rec && s.uploadOk)) badges.push(`<span class="badge ${s.uploadOk ? 'ok' : ''}">${esc(s.upload)}</span>`);
   setBadges(t, badges.join(''));
 }
 
@@ -867,83 +855,166 @@ async function toggleCam() {
   renderMicCam(); updateLocalTile(); sendStatus();
 }
 
+// ---------------- Einstellungen (Vorraum und Studio) ----------------
 const screenResPref = () => (prefs.sres === 0 || prefs.sres === '0' ? 0 : (+prefs.sres || 1080));
+
+// Voreinstellungen statt einzelner Werte; „Eigene Werte“ blendet Auflösung und Bildrate ein
+const CALL_PRESETS = [
+  { id: 'eco', label: 'Energie sparen (720p)', eco: true },
+  { id: 'std', label: 'Standard (1080p)', vres: 1080, vfps: 30 },
+  { id: 'high', label: 'Hoch (1440p)', vres: 1440, vfps: 30 },
+];
+const SCREEN_PRESETS = [
+  { id: 'text', label: 'Folien und Text', sres: 1080, sfps: 15 },
+  { id: 'std', label: 'Standard', sres: 1080, sfps: 30 },
+  { id: 'motion', label: 'Videos und Spiele', sres: 1080, sfps: 60 },
+  { id: 'native', label: 'Originalauflösung', sres: 0, sfps: 30 },
+];
+const callPreset = () => (prefs.eco ? 'eco' : CALL_PRESETS.find(p => p.vres === +prefs.vres && p.vfps === +prefs.vfps)?.id || 'custom');
+const screenPreset = () => SCREEN_PRESETS.find(p => p.sres === screenResPref() && p.sfps === (+prefs.sfps || 30))?.id || 'custom';
+
+const inStudio = () => !$('#studio').classList.contains('hidden');
+// Änderungen gelten sofort und laufen nacheinander, damit sich zwei Gerätewechsel nicht überholen
+let applyChain = Promise.resolve();
+function applyLater(fn) {
+  applyChain = applyChain.then(fn).catch(e => toast('Gerät konnte nicht gewechselt werden: ' + e.message, { error: true }));
+  return applyChain;
+}
+
+async function applyMic() {
+  if (rec) return; // die laufende Aufnahme hängt an dieser Tonspur
+  if (!inStudio()) return startPreview();
+  const s = await navigator.mediaDevices.getUserMedia({ audio: audioConstraints() });
+  const nt = s.getAudioTracks()[0];
+  if (rec) { nt.stop(); return; } // Aufnahme ist inzwischen gestartet
+  nt.enabled = micOn();
+  for (const t of localStream.getAudioTracks()) { t.stop(); localStream.removeTrack(t); }
+  localStream.addTrack(nt);
+  for (const p of peers.values()) await p.setAudioTrack(nt);
+  tiles.get('me').level = levelOf(localStream);
+  sendStatus();
+}
+async function applyCam() {
+  if (!inStudio()) return startPreview();
+  for (const t of localStream.getVideoTracks()) { t.stop(); localStream.removeTrack(t); }
+  let track = null;
+  try {
+    if (prefs.cam !== 'none') {
+      const s = await navigator.mediaDevices.getUserMedia({ video: videoConstraints() });
+      track = s.getVideoTracks()[0];
+      localStream.addTrack(track);
+    }
+  } finally {
+    for (const p of peers.values()) await p.setVideoTrack(track);
+    syncVideoRec();
+    renderMicCam(); updateCamInfo(); sendStatus();
+  }
+}
+
+let settingsTab = 'audio';
 async function openSettings() {
-  const m = modal(`<h2>Geräte & Audio</h2>
-    <div class="col" style="gap:14px">
-      <label class="field">Mikrofon<select data-dev="mic" ${rec ? 'disabled' : ''}></select></label>
-      <label class="field">Kamera<select data-dev="cam"></select></label>
-      <div class="row" style="gap:12px">
-        <label class="field grow">Videoauflösung<select data-v="vres">${[480, 720, 1080, 1440, 2160].map(v => `<option value="${v}" ${+prefs.vres === v ? 'selected' : ''}>${v === 2160 ? '4K (2160p)' : v + 'p'}</option>`).join('')}</select></label>
-        <label class="field grow">Bildrate<select data-v="vfps">${[24, 25, 30, 50, 60].map(v => `<option value="${v}" ${+prefs.vfps === v ? 'selected' : ''}>${v} fps</option>`).join('')}</select></label>
-      </div>
-      <div class="row" style="gap:12px">
-        <label class="field grow">Bildschirmübertragung<select data-v="sres">${[[720, '720p'], [1080, '1080p (Full HD)'], [1440, '1440p'], [0, 'Originalauflösung']].map(([v, l]) => `<option value="${v}" ${screenResPref() === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
-        <label class="field grow">Bildrate Bildschirm<select data-v="sfps">${[5, 15, 30, 60].map(v => `<option value="${v}" ${(+prefs.sfps || 30) === v ? 'selected' : ''}>${v} fps</option>`).join('')}</select></label>
-      </div>
-      <div class="muted" style="font-size:12px;margin-top:-6px">Höhere Werte brauchen mehr Upload und Rechenleistung. Für Folien und Text reichen 15 fps, für Videos und Spiele 30–60 fps.</div>
-      <label class="check"><span class="switch"><input type="checkbox" data-mirror ${prefs.mirror ? 'checked' : ''}><span></span></span>Eigenes Kamerabild spiegeln</label>
-      <label class="check"><span class="switch"><input type="checkbox" data-eco ${prefs.eco ? 'checked' : ''}><span></span></span>Energiesparmodus (Video max. 720p / 24 fps, Bildschirm max. 1080p / 15 fps – schont den Akku)</label>
-      <div class="muted" style="font-size:12px">Kamera liefert gerade: <b>${esc(camInfo() || '–')}</b>. ${roomVideo.on ? 'Diese Werte gelten für das Bild im Call.' : 'Das Video wird nicht aufgenommen, höhere Werte verbessern nur das Bild im Call.'}</div>
-      <div class="col hidden" style="gap:10px" data-vrec></div>
-      <div class="row wrap" style="gap:16px">
-        <label class="check"><span class="switch"><input type="checkbox" data-o="ec" ${prefs.ec ? 'checked' : ''} ${rec ? 'disabled' : ''}><span></span></span>Echounterdrückung</label>
-        <label class="check"><span class="switch"><input type="checkbox" data-o="ns" ${prefs.ns ? 'checked' : ''} ${rec ? 'disabled' : ''}><span></span></span>Rauschfilter</label>
-        <label class="check"><span class="switch"><input type="checkbox" data-o="agc" ${prefs.agc ? 'checked' : ''} ${rec ? 'disabled' : ''}><span></span></span>Auto-Pegel</label>
-      </div>
-      ${rec ? '<div class="hint">Mikrofon und Audiofilter lassen sich während einer Aufnahme nicht ändern.</div>' : ''}
-      <div class="row" style="justify-content:flex-end"><span class="muted grow" style="font-size:12px">Version ${esc(config.version || '?')}</span><button class="btn" data-x>Abbrechen</button><button class="btn primary" data-ok>Übernehmen</button></div>
-    </div>`);
-  renderVideoRec();
-  await fillDevices();
+  const m = modal(`<h2>Einstellungen</h2>
+    <div class="seg" data-tabs>
+      <button data-t="audio">Ton</button><button data-t="video">Bild</button><button data-t="backup">Sicherung</button><button data-t="general">Allgemein</button>
+    </div>
+    <div class="set-body" data-body></div>
+    <div class="row" style="justify-content:flex-end"><button class="btn primary" data-x>Fertig</button></div>`, { onClose: () => { if (!inStudio()) renderLobbySettings(); } });
+  m.querySelector('.modal').classList.add('device');
   $('[data-x]', m).onclick = () => m.close();
-  $('[data-ok]', m).onclick = async () => {
-    const mic = $('[data-dev=mic]', m).value, cam = $('[data-dev=cam]', m).value;
-    const o = k => $(`[data-o=${k}]`, m).checked;
-    m.close();
-    const audioChanged = !rec && (mic !== prefs.mic || o('ec') !== prefs.ec || o('ns') !== prefs.ns || o('agc') !== prefs.agc);
-    const curCam = localStream.getVideoTracks()[0]?.getSettings().deviceId || 'none';
-    const camChanged = cam !== curCam;
-    setMirror($('[data-mirror]', m).checked);
-    const ecoChanged = $('[data-eco]', m).checked !== !!prefs.eco;
-    prefs.eco = $('[data-eco]', m).checked;
-    const vres = +$('[data-v=vres]', m).value, vfps = +$('[data-v=vfps]', m).value;
-    const sres = +$('[data-v=sres]', m).value, sfps = +$('[data-v=sfps]', m).value;
-    const screenChanged = ecoChanged || sres !== screenResPref() || sfps !== (+prefs.sfps || 30);
-    prefs.sres = sres; prefs.sfps = sfps;
-    const qualityChanged = ecoChanged || vres !== +prefs.vres || vfps !== +prefs.vfps;
-    prefs.mic = mic; prefs.ec = o('ec'); prefs.ns = o('ns'); prefs.agc = o('agc'); prefs.cam = cam;
-    prefs.vres = vres; prefs.vfps = vfps;
-    savePrefs();
-    try {
-      if (audioChanged) {
-        const s = await navigator.mediaDevices.getUserMedia({ audio: audioConstraints() });
-        const nt = s.getAudioTracks()[0];
-        const wasOn = micOn();
-        for (const t of localStream.getAudioTracks()) { t.stop(); localStream.removeTrack(t); }
-        nt.enabled = wasOn;
-        localStream.addTrack(nt);
-        for (const p of peers.values()) await p.setAudioTrack(nt);
-        tiles.get('me').level = levelOf(localStream);
-      }
-      if (camChanged) {
-        for (const t of localStream.getVideoTracks()) { t.stop(); localStream.removeTrack(t); }
-        let track = null;
-        if (cam !== 'none') {
-          const s = await navigator.mediaDevices.getUserMedia({ video: videoConstraints() });
-          track = s.getVideoTracks()[0];
-          localStream.addTrack(track);
-        }
-        for (const p of peers.values()) await p.setVideoTrack(track);
-        syncVideoRec();
-      } else if (qualityChanged) {
-        await applyVideoQuality();
-      }
-      if (screenChanged && !qualityChanged) await applyScreenQuality();
-      if (camOn() && (camChanged || qualityChanged)) setTimeout(() => toast(`Kamera: ${camInfo()}`), 600);
-    } catch (e) { toast('Gerät konnte nicht gewechselt werden: ' + e.message, { error: true }); }
-    renderMicCam(); updateLocalTile(); sendStatus();
+  const custom = { call: callPreset() === 'custom', screen: screenPreset() === 'custom' };
+  const lock = rec ? 'disabled' : '';
+  const opts = (list, cur) => list.map(([v, l]) => `<option value="${v}" ${String(v) === String(cur) ? 'selected' : ''}>${l}</option>`).join('');
+  const row = (label, small, control) => `<div class="set-row"><div class="l"><span>${label}</span>${small ? `<small>${small}</small>` : ''}</div>${control}</div>`;
+  const sw = (key, label, small, dis = '') => `<label class="set-row"><div class="l"><span>${label}</span>${small ? `<small>${small}</small>` : ''}</div><span class="switch"><input type="checkbox" data-o="${key}" ${prefs[key] ? 'checked' : ''} ${dis}><span></span></span></label>`;
+  const presetOpts = (list, cur) => opts([...list.map(p => [p.id, p.label]), ['custom', 'Eigene Werte']], cur);
+
+  const panes = {
+    audio: () => `
+      <div class="set-list">
+        ${inStudio() ? row('Mikrofon', '', `<select data-dev="mic" aria-label="Mikrofon" ${lock}></select>`) : ''}
+        ${sw('ec', 'Echounterdrückung', 'Mit Kopfhörern nicht nötig', lock)}
+        ${sw('ns', 'Rauschfilter', 'Dämpft Lüfter und Straßenlärm', lock)}
+        ${sw('agc', 'Auto-Pegel', 'Gleicht laut und leise aus', lock)}
+      </div>
+      <div class="set-list">
+        ${row('Aufnahmequalität', 'MP3, eine Spur pro Person', `<select data-p="bitrate" aria-label="Aufnahmequalität" ${lock}>${opts([[128, 'Gut (128 kbit/s)'], [192, 'Studio (192 kbit/s)'], [256, 'Maximal (256 kbit/s)']], prefs.bitrate)}</select>`)}
+      </div>
+      ${rec ? '<p class="set-note">Während einer Aufnahme bleiben die Toneinstellungen gesperrt.</p>' : ''}`,
+    video: () => `
+      <div class="set-list">
+        ${inStudio() ? row('Kamera', '', '<select data-dev="cam" aria-label="Kamera"></select>') : ''}
+        ${row('Bild im Call', '', `<select data-preset="call" aria-label="Bild im Call">${presetOpts(CALL_PRESETS, custom.call ? 'custom' : callPreset())}</select>`)}
+        ${custom.call ? row('Auflösung und Bildrate', '', `<div class="pair"><select data-p="vres" aria-label="Auflösung">${opts([[480, '480p'], [720, '720p'], [1080, '1080p'], [1440, '1440p'], [2160, '4K']], prefs.vres)}</select><select data-p="vfps" aria-label="Bildrate">${opts([24, 25, 30, 50, 60].map(v => [v, v + ' fps']), prefs.vfps)}</select></div>`) : ''}
+        ${sw('mirror', 'Eigenes Bild spiegeln', 'Nur für dich, andere sehen dich seitenrichtig')}
+      </div>
+      ${navigator.mediaDevices?.getDisplayMedia ? `<div class="set-list">
+        ${row('Bildschirm teilen', prefs.eco ? 'Beim Energiesparen höchstens 1080p mit 15 fps' : '', `<select data-preset="screen" aria-label="Bildschirm teilen">${presetOpts(SCREEN_PRESETS, custom.screen ? 'custom' : screenPreset())}</select>`)}
+        ${custom.screen ? row('Auflösung und Bildrate', '', `<div class="pair"><select data-p="sres" aria-label="Auflösung">${opts([[720, '720p'], [1080, '1080p'], [1440, '1440p'], [0, 'Original']], screenResPref())}</select><select data-p="sfps" aria-label="Bildrate">${opts([5, 15, 30, 60].map(v => [v, v + ' fps']), +prefs.sfps || 30)}</select></div>`) : ''}
+      </div>` : ''}
+      <div data-vrec></div>
+      <p class="set-note"><span>Deine Kamera liefert gerade</span> <span data-caminfo>${esc(camInfo() || '–')}</span></p>`,
+    backup: () => {
+      const why = backupBlocked();
+      return `
+      <p class="set-note">Jede Aufnahme liegt zuerst in diesem Browser und wird laufend zum Server hochgeladen. Hier kannst du eine weitere Kopie anlegen.</p>
+      <div class="set-list">
+        ${row('Backup-Ordner', why ? '' : 'Schreibt während der Aufnahme mit', `<button class="btn sm ${backupDir ? 'on' : ''}" data-dir ${why || rec ? 'disabled' : ''}>${icon.folder}${backupDir ? `<span translate="no">${esc(backupDir.name)}</span>` : '<span>Ordner wählen</span>'}</button>`)}
+        ${sw('autoDl', 'MP3 automatisch herunterladen', 'Direkt nach jeder Aufnahme')}
+      </div>
+      ${why ? `<p class="set-note">${esc(why)}</p>` : ''}`;
+    },
+    general: () => `
+      <div class="set-list">
+        ${row('Sprache', '', '<span data-lang></span>')}
+        ${row('Version', '', `<span class="muted">${esc(config.version || '?')}</span>`)}
+      </div>`,
   };
+
+  const render = async () => {
+    for (const b of $$('[data-tabs] button', m)) b.classList.toggle('active', b.dataset.t === settingsTab);
+    const body = $('[data-body]', m);
+    body.innerHTML = panes[settingsTab]();
+    if (settingsTab === 'general') {
+      mountLangPicker($('[data-lang]', body));
+      if (inStudio()) $('[data-lang] select', body).disabled = true; // Wechsel lädt die Seite neu
+    }
+    renderVideoRec();
+    wire(body);
+    if (localStream) await fillDevices();
+  };
+  const wire = body => {
+    for (const el of $$('[data-dev]', body)) el.onchange = () => { prefs[el.dataset.dev] = el.value; savePrefs(); applyLater(el.dataset.dev === 'mic' ? applyMic : applyCam); };
+    for (const el of $$('[data-o]', body)) el.onchange = () => {
+      const k = el.dataset.o;
+      if (k === 'mirror') return setMirror(el.checked);
+      prefs[k] = el.checked;
+      if (k === 'autoDl') prefs.autoDlTouched = true;
+      savePrefs();
+      if (k !== 'autoDl') applyLater(applyMic);
+    };
+    for (const el of $$('[data-p]', body)) el.onchange = () => {
+      const k = el.dataset.p;
+      prefs[k] = +el.value; savePrefs();
+      if (k === 'vres' || k === 'vfps') applyLater(applyVideoQuality);
+      else if (k !== 'bitrate') applyLater(applyScreenQuality);
+    };
+    for (const el of $$('[data-preset]', body)) el.onchange = () => {
+      const kind = el.dataset.preset;
+      const p = (kind === 'call' ? CALL_PRESETS : SCREEN_PRESETS).find(x => x.id === el.value);
+      custom[kind] = !p;
+      if (kind === 'call') { prefs.eco = !!p?.eco; if (p?.vres) { prefs.vres = p.vres; prefs.vfps = p.vfps; } }
+      else if (p) { prefs.sres = p.sres; prefs.sfps = p.sfps; }
+      savePrefs();
+      applyLater(kind === 'call' ? applyVideoQuality : applyScreenQuality);
+      render();
+    };
+    const dir = $('[data-dir]', body);
+    if (dir) dir.onclick = async () => {
+      try { backupDir = await window.showDirectoryPicker({ id: 'podcast-backup', mode: 'readwrite' }); render(); } catch { /* abgebrochen */ }
+    };
+  };
+  for (const b of $$('[data-tabs] button', m)) b.onclick = () => { settingsTab = b.dataset.t; render(); };
+  await render();
 }
 
 // ---------------- Status an andere ----------------
@@ -1090,26 +1161,33 @@ async function saveRoomVideo(patch) {
     await setRoomVideo(v);
   } catch (e) { toast(e.message, { error: true }); renderVideoRec(); }
 }
-// Bedienfeld im Vorraum und in den Geräte-Einstellungen: Host stellt ein, Gäste sehen nur den Hinweis
+// Bedienfeld für die Videoaufnahme: im Vorraum nur die Auflösung, in den Einstellungen auch Qualität und
+// Speicherbedarf. Der Host stellt ein, Gäste sehen vor dem Beitreten den Hinweis.
+function vrecHint() {
+  if (!roomVideo.on) return '';
+  if (hwHeights == null) return '<p class="set-note">Hardware-Encoder wird geprüft …</p>';
+  if (!hwHeights.length) return '<div class="hint">Dieser Browser bietet hier keinen Hardware-Encoder für H.264 an. Von dir wird nur der Ton aufgenommen. Am besten klappt es mit aktuellem Chrome, Edge oder Safari und eingeschalteter Hardwarebeschleunigung.</div>';
+  return hwHeights[0] < roomVideo.res ? `<p class="set-note">Dein Gerät schafft bis ${hwHeights[0]}p, damit wird deine Kamera aufgenommen.</p>` : '';
+}
 function renderVideoRec() {
+  const lock = recSession ? 'disabled' : '';
+  const cur = roomVideo.on ? roomVideo.res : 0;
+  const seg = `<div class="seg" role="group" aria-label="Video mit aufnehmen">${[[0, 'Aus'], ...VIDEO_RES.map(([v]) => [v, v === 2160 ? '4K' : v + 'p'])]
+    .map(([v, l]) => `<button type="button" data-res="${v}" aria-pressed="${v === cur}" class="${v === cur ? 'active' : ''}" ${lock}>${l}</button>`).join('')}</div>`;
+  const notice = `<div class="hint"><span>In diesem Raum wird dein Kamerabild mit aufgenommen.</span> <span>${resLabel(roomVideo.res)}</span></div>`;
   for (const box of $$('#vrecBox, [data-vrec]')) {
+    const full = box.id !== 'vrecBox';
     box.classList.toggle('hidden', !config.admin && !roomVideo.on);
-    const lock = recSession ? 'disabled' : '';
-    const opts = (list, cur) => list.map(([v, l]) => `<option value="${v}" ${String(v) === String(cur) ? 'selected' : ''}>${l}</option>`).join('');
-    let hint = '';
-    if (roomVideo.on) {
-      if (hwHeights == null) hint = '<div class="muted" style="font-size:12px">Hardware-Encoder wird geprüft …</div>';
-      else if (!hwHeights.length) hint = '<div class="hint">Dieser Browser bietet hier keinen Hardware-Encoder für H.264 an. Von dir wird nur der Ton aufgenommen. Am besten klappt es mit aktuellem Chrome, Edge oder Safari und eingeschalteter Hardwarebeschleunigung.</div>';
-      else hint = `<div class="muted" style="font-size:12px"><span>Dieses Gerät encodiert per Hardware bis ${hwHeights[0]}p ✓</span>${hwHeights[0] < roomVideo.res ? ` <span>Aufgenommen wird hier mit ${hwHeights[0]}p.</span>` : ''}</div>`;
-    }
-    box.innerHTML = config.admin ? `
-      <label class="check" style="font-size:13px"><span class="switch"><input type="checkbox" data-r="on" ${roomVideo.on ? 'checked' : ''} ${lock}><span></span></span>Video mit aufnehmen (gilt für alle im Raum)</label>
-      ${roomVideo.on ? `<div class="row" style="gap:12px">
-        <label class="field grow">Auflösung der Aufnahme<select data-r="res" ${lock}>${opts(VIDEO_RES, roomVideo.res)}</select></label>
-        <label class="field grow">Videoqualität<select data-r="q" ${lock}>${opts(VIDEO_QUALITY, roomVideo.q)}</select></label></div>
-        <div class="muted" style="font-size:12px">Ungefähr ${gbPerHour(roomVideo.res, roomVideo.q, effFps()).toFixed(1)} GB pro Person und Stunde. Jede Kamera wird auf dem Gerät der Person encodiert und danach hochgeladen.</div>` : ''}${hint}`
-      : `<div class="hint"><span>In diesem Raum wird dein Kamerabild mit aufgenommen.</span> <span>${resLabel(roomVideo.res)}</span></div>${hint}`;
-    for (const el of $$('[data-r]', box)) el.onchange = () => saveRoomVideo({ [el.dataset.r]: el.type === 'checkbox' ? el.checked : el.dataset.r === 'res' ? +el.value : el.value });
+    if (!config.admin) box.innerHTML = notice + vrecHint();
+    else if (!full) box.innerHTML = `<span>Video mit aufnehmen</span>${seg}${vrecHint()}`;
+    else box.innerHTML = `<div class="set-list">
+        <div class="set-row"><div class="l"><span>Video mit aufnehmen</span><small>Gilt für alle im Raum</small></div>${seg}</div>
+        ${roomVideo.on ? `<div class="set-row"><div class="l"><span>Videoqualität</span><small>Ungefähr ${gbPerHour(roomVideo.res, roomVideo.q, effFps()).toFixed(1)} GB pro Person und Stunde</small></div>
+          <select data-q aria-label="Videoqualität" ${lock}>${VIDEO_QUALITY.map(([v, l]) => `<option value="${v}" ${v === roomVideo.q ? 'selected' : ''}>${l}</option>`).join('')}</select></div>` : ''}
+      </div>${vrecHint()}`;
+    for (const b of $$('[data-res]', box)) b.onclick = () => { const r = +b.dataset.res; if (r !== cur) saveRoomVideo(r ? { on: true, res: r } : { on: false }); };
+    const q = $('[data-q]', box);
+    if (q) q.onchange = () => saveRoomVideo({ q: q.value });
   }
 }
 
@@ -1147,21 +1225,18 @@ function renderRecBtn() {
   const b = $('#recBtn');
   const on = !!recSession;
   b.classList.toggle('recording', on);
-  b.innerHTML = on ? `${icon.stop}<span class="lbl">Aufnahme stoppen</span>` : `${icon.rec}<span class="lbl">Aufnahme starten</span>`;
+  b.innerHTML = on ? `${icon.stop}<span class="lbl">Stoppen</span>` : `${icon.rec}<span class="lbl">Aufnehmen</span>`;
   b.title = on ? 'Aufnahme stoppen' : 'Aufnahme starten';
   $('#recBadge').classList.toggle('hidden', !on);
   $('#floatRec').classList.toggle('hidden', !on);
   document.body.classList.toggle('is-rec', on);
-  $('#markerBtn').disabled = !on;
+  $('#markerBtn').classList.toggle('hidden', !on);
   renderVideoRec();
 }
 
 function tickTimer() {
-  const el = $('#timer');
-  const txt = !recSession ? (rec ? '…' : '0:00') : fmtTime((serverNow() - recSession.startAt) / 1000);
-  if (el.textContent !== txt) el.textContent = txt;
-  el.style.color = recSession ? '#ff8a96' : '';
   if (recSession) {
+    const txt = fmtTime((serverNow() - recSession.startAt) / 1000);
     if ($('#recBadgeTime').textContent !== txt) $('#recBadgeTime').textContent = txt;
     if ($('#floatTime').textContent !== txt) $('#floatTime').textContent = txt;
     const up = myUploadText();
@@ -1212,6 +1287,7 @@ function addChat(m, fromHistory = false) {
   const tab = $('.tabs button[data-tab=chat]');
   if (!me && (!tab.classList.contains('active') || $('#side').classList.contains('closed'))) {
     tab.textContent = 'Chat •';
+    $('#sideBtn').classList.add('unread');
     toast(m.kind === 'file' ? `${m.name} hat „${m.file.name}“ geteilt` : `${m.name}: ${m.text.slice(0, 80)}`);
   }
 }
@@ -1225,6 +1301,7 @@ async function uploadChatFile(file) {
       <div class="grow" style="min-width:0"><div class="fn" translate="no">${esc(file.name)}</div><div class="muted" style="font-size:11.5px" data-st>${fmtBytes(file.size)} · 0 %</div></div>
       <button class="btn sm icon ghost" data-cancel title="Abbrechen">${icon.x}</button></div><div class="progress" style="margin-top:8px"><i></i></div></div>`;
   box.appendChild(el); box.scrollTop = 1e9;
+  showSide(true);
   $('.tabs button[data-tab=chat]').click();
   let cancelled = false;
   $('[data-cancel]', el).onclick = () => { cancelled = true; el.remove(); };
