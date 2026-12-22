@@ -8,6 +8,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { URL } = require('url');
+const { pipeline } = require('stream');
 const { WebSocketServer } = require('ws');
 const Store = require('./store');
 const Settings = require('./settings');
@@ -162,7 +163,9 @@ function cookies(req) {
   const out = {};
   for (const part of (req.headers.cookie || '').split(';')) {
     const i = part.indexOf('=');
-    if (i > 0) out[part.slice(0, i).trim()] = decodeURIComponent(part.slice(i + 1).trim());
+    if (i <= 0) continue;
+    const v = part.slice(i + 1).trim();
+    try { out[part.slice(0, i).trim()] = decodeURIComponent(v); } catch { out[part.slice(0, i).trim()] = v; } // fremde Cookies derselben Adresse
   }
   return out;
 }
@@ -227,6 +230,8 @@ async function readJson(req, limit = 2 * 1024 * 1024) {
   try { return b.length ? JSON.parse(b.toString('utf8')) : {}; } catch { throw Object.assign(new Error('Ungültiges JSON'), { status: 400 }); }
 }
 
+// Bricht der Browser ab oder lässt sich die Datei nicht weiterlesen (Netzlaufwerk weg), endet nur diese Antwort
+const pipeFile = (stream, res) => pipeline(stream, res, () => { /* Verbindung ist dann schon geschlossen */ });
 // Datei mit Range-Unterstützung (wichtig zum Spulen im Editor)
 const AUDIO_CHUNK = 1024 * 1024;
 function sendFile(req, res, file, extraHeaders = {}) {
@@ -248,11 +253,11 @@ function sendFile(req, res, file, extraHeaders = {}) {
     if (start > end) { res.writeHead(416, { 'Content-Range': `bytes */${st.size}` }); return res.end(); }
     res.writeHead(206, { ...headers, 'Content-Range': `bytes ${start}-${end}/${st.size}`, 'Content-Length': end - start + 1 });
     if (req.method === 'HEAD') return res.end();
-    return fs.createReadStream(file, { start, end }).pipe(res);
+    return pipeFile(fs.createReadStream(file, { start, end }), res);
   }
   res.writeHead(200, { ...headers, 'Content-Length': st.size });
   if (req.method === 'HEAD') return res.end();
-  fs.createReadStream(file).pipe(res);
+  pipeFile(fs.createReadStream(file), res);
 }
 
 // Cache-Busting: Alle Verweise auf eigene .js/.css-Dateien bekommen ?v=<Version>.
@@ -434,6 +439,18 @@ function lanesV2(s, { bypassFx = false, laneIds = null, includeMuted = false } =
   return { files, seekable, durations, lanes: lanes.filter(l => l.clips.length), totalDur };
 }
 
+// Einzelspuren mit gleichem Namen (oder ohne lateinische Buchstaben) dürfen sich nicht gegenseitig überschreiben
+function trackFileNames(slug, names) {
+  const used = new Set(['mix']);
+  return names.map(name => {
+    const base = safeName(name);
+    let n = base;
+    for (let i = 2; used.has(n.toLowerCase()); i++) n = `${base}-${i}`;
+    used.add(n.toLowerCase());
+    return `${slug}-${n}.mp3`;
+  });
+}
+
 async function runExportV2(s, opts, job, { useExt, folder, outDir, dir, picture }) {
   const edl = picture?.edl || s.edl;
   const all = lanesV2({ ...s, edl }, { bypassFx: !!opts.bypassFx });
@@ -449,8 +466,9 @@ async function runExportV2(s, opts, job, { useExt, folder, outDir, dir, picture 
   };
   const slug = safeName(s.name).slice(0, 30) + '-' + new Date().toISOString().slice(11, 19).replace(/:/g, '');
   const list = [{ kind: 'mix', name: `${slug}-mix.mp3`, lanes: all.lanes, opt: base }];
-  if (opts.singleTracks) for (const l of all.lanes) {
-    list.push({ kind: 'track', name: `${slug}-${safeName(l.name)}.mp3`, lanes: [l],
+  const names = trackFileNames(slug, all.lanes.map(l => l.name));
+  if (opts.singleTracks) for (const [i, l] of all.lanes.entries()) {
+    list.push({ kind: 'track', name: names[i], lanes: [l],
       opt: { ...base, fadeIn: 0, fadeOut: 0, loudnorm: opts.loudnormTracks ? base.loudnorm : 0 } });
   }
   const results = new Array(list.length);
@@ -555,14 +573,14 @@ async function runExportV2(s, opts, job, { useExt, folder, outDir, dir, picture 
 async function runExport(s, opts, picture = null) {
   const job = { state: 'running', progress: 0, step: 'Vorbereiten …', error: null, startedAt: Date.now() };
   jobs.set(s.id, job);
-  const dir = store.sessionDir(s.id);
-  const useExt = exportDirUsable();
-  const folder = useExt ? exportFolderName(s) : null;
-  const outDir = useExt ? path.join(exportDir(), folder) : path.join(dir, 'out');
-  fs.mkdirSync(outDir, { recursive: true });
-  if (useExt) openUp(outDir, true);
-  else console.warn(`Export folder ${exportDir()} not writable – saving inside the project folder`);
   try {
+    const dir = store.sessionDir(s.id);
+    const useExt = exportDirUsable();
+    const folder = useExt ? exportFolderName(s) : null;
+    const outDir = useExt ? path.join(exportDir(), folder) : path.join(dir, 'out');
+    fs.mkdirSync(outDir, { recursive: true });
+    if (useExt) openUp(outDir, true);
+    else console.warn(`Export folder ${exportDir()} not writable – saving inside the project folder`);
     if (s.edl?.version === 2) return await runExportV2(s, opts, job, { useExt, folder, outDir, dir, picture });
     const edl = s.edl || { cuts: [], tracks: {} };
     const tracks = [];
@@ -590,8 +608,9 @@ async function runExport(s, opts, picture = null) {
     const slug = safeName(s.name).slice(0, 30) + '-' + new Date().toISOString().slice(11, 19).replace(/:/g, '');
     const jobsList = [{ kind: 'mix', name: `${slug}-mix.mp3`, inputs: tracks }];
     if (opts.singleTracks) {
-      for (const x of tracks) {
-        jobsList.push({ kind: 'track', name: `${slug}-${safeName(x.t.name)}.mp3`, inputs: [x], loudnorm: opts.loudnormTracks ? base.loudnorm : 0 });
+      const names = trackFileNames(slug, tracks.map(x => x.t.name));
+      for (const [i, x] of tracks.entries()) {
+        jobsList.push({ kind: 'track', name: names[i], inputs: [x], loudnorm: opts.loudnormTracks ? base.loudnorm : 0 });
       }
     }
     const results = [];
@@ -968,8 +987,8 @@ async function api(req, res, url) {
         const running = live?.recording && store.getSession(live.recording.sessionId);
         if (running) { running.video = live.recording.video = v.on ? v : null; store.saveSession(running); } // mitten in der Aufnahme umgeschaltet
         if (live) broadcast(live, { type: 'room-video', video: v });
-        if (b.name == null) return send(res, 200, store.getRoom(p[1]));
       }
+      if (b.name == null) return send(res, 200, store.getRoom(p[1]) || {});
       return send(res, 200, store.renameRoom(p[1], b.name) || {});
     }
     if (p[1] && m === 'DELETE') {
@@ -1264,8 +1283,10 @@ async function api(req, res, url) {
 }
 
 // ---------- HTTP-Server ----------
+const parseUrl = req => { try { return new URL(req.url, 'http://x'); } catch { return null; } };
 const server = http.createServer(async (req, res) => {
-  const url = new URL(req.url, 'http://x');
+  const url = parseUrl(req);
+  if (!url) return send(res, 400, 'Ungültige Adresse');
   try {
     if (url.pathname.startsWith('/api/')) return await api(req, res, url);
     if (url.pathname === '/' ) return serveStatic(req, res, '/index.html');
@@ -1297,20 +1318,27 @@ function broadcast(room, msg, exceptId) {
 function stopRecording(roomId, room, by) {
   if (!room.recording) return;
   const s = store.getSession(room.recording.sessionId);
-  if (s) { s.stoppedAt = Date.now(); store.saveSession(s); }
+  if (s) {
+    s.stoppedAt = Date.now();
+    // Ordner gerade nicht erreichbar: trotzdem für alle beenden, gespeichert wird mit dem nächsten Upload
+    try { store.saveSession(s); } catch (e) { console.warn('Session could not be saved:', e.message); }
+  }
   broadcast(room, { type: 'rec-stop', sessionId: room.recording.sessionId, by });
   room.recording = null;
 }
 
 server.on('upgrade', (req, socket, head) => {
-  const url = new URL(req.url, 'http://x');
-  if (url.pathname !== '/ws') return socket.destroy();
+  socket.on('error', () => { /* Verbindung schon während des Aufbaus weg */ });
+  const url = parseUrl(req);
+  if (url?.pathname !== '/ws') return socket.destroy();
   const r = store.getRoom(url.searchParams.get('room'));
   if (!r) return socket.destroy();
   wss.handleUpgrade(req, socket, head, ws => onConnection(ws, r, url));
 });
 
 function onConnection(ws, r, url) {
+  // Fehlerhafte oder zu große Nachricht: ws schließt diese Verbindung selbst, der Server muss weiterlaufen
+  ws.on('error', e => console.warn('WebSocket:', e.message));
   const clientId = (url.searchParams.get('clientId') || Store.id(6)).replace(/[^\w-]/g, '').slice(0, 40);
   let name = String(url.searchParams.get('name') || 'Gast').slice(0, 60);
   let room = rooms.get(r.id);
@@ -1334,6 +1362,13 @@ function onConnection(ws, r, url) {
   ws.on('message', raw => {
     let msg;
     try { msg = JSON.parse(raw); } catch { return; }
+    if (!msg || typeof msg !== 'object') return;
+    try { onMessage(msg); } catch (e) {
+      console.error('WebSocket', msg.type, e);
+      ws.send(JSON.stringify({ type: 'error', message: e.message }));
+    }
+  });
+  function onMessage(msg) {
     switch (msg.type) {
       case 'ping': ws.send(JSON.stringify({ type: 'pong', t0: msg.t0, ts: Date.now() })); break;
       case 'signal': {
@@ -1397,7 +1432,7 @@ function onConnection(ws, r, url) {
       }
       default: break;
     }
-  });
+  }
   ws.on('close', () => {
     if (room.clients.get(clientId)?.ws !== ws) return;
     room.clients.delete(clientId);

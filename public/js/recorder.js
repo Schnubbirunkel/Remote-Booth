@@ -15,8 +15,18 @@ export class TrackRecorder extends EventTarget {
     this.state = 'idle';
   }
 
-  async start() {
+  start() {
     this.state = 'starting';
+    return (this.startP = this._start().catch(async e => {
+      this.state = 'failed';
+      this.worker?.terminate();
+      this.unlock?.();
+      await this.ctx?.close().catch(() => {});
+      throw e;
+    }));
+  }
+  async _start() {
+    this.unlock = await idb.holdRecording(this.trackId);
     // Ausschließlich die Audiospur aufnehmen
     const audioOnly = new MediaStream(this.stream.getAudioTracks());
     // 48 kHz bevorzugt; Firefox erlaubt das nur, wenn das Mikrofon dieselbe Rate hat → sonst Standardrate
@@ -48,8 +58,8 @@ export class TrackRecorder extends EventTarget {
         // Zuordnung AudioContext-Zeit ↔ Server-Zeit für exakte Spur-Synchronisation:
         // Der erste Block wurde vor (currentTime − firstCtx) Sekunden erfasst.
         const firstCtx = m.first / this.sampleRate;
-        const perf = performance.now() - Math.max(0, this.ctx.currentTime - firstCtx) * 1000;
-        const local = performance.timeOrigin + perf;
+        // Date.now() wie beim Uhr-Abgleich: performance.now() bleibt stehen, während der Rechner schläft.
+        const local = Date.now() - Math.max(0, this.ctx.currentTime - firstCtx) * 1000;
         this.startServerTime = Math.round(this.serverNow(local));
         this._registerLocal();
       } else if (m.data) {
@@ -74,20 +84,27 @@ export class TrackRecorder extends EventTarget {
   }
 
   async _registerLocal() {
-    await idb.putTrack({
+    const saved = await idb.keepTrack({
       trackId: this.trackId, sessionId: this.sessionId, roomId: this.roomId, roomName: this.roomName,
       name: this.name, clientId: this.clientId, createdAt: Date.now(), startServerTime: this.startServerTime,
       sampleRate: this.sampleRate, bitrate: this.bitrate, chunks: 0, uploadedNext: 0, ended: false,
-      finalized: false, duration: 0, registered: false,
+      finalized: false, duration: 0, registered: false, locked: true,
     });
+    if (!saved) this._warnStorage();
     this.registered = true;
     this.dispatchEvent(new Event('registered'));
+  }
+
+  _warnStorage() {
+    if (this.storageWarned) return;
+    this.storageWarned = true;
+    this.dispatchEvent(new CustomEvent('warn', { detail: 'Der Browser-Speicher ist voll. Deine Aufnahme läuft weiter und wird hochgeladen. Lass diesen Tab offen, bis der Upload fertig ist.' }));
   }
 
   async _onWorker(m) {
     if (m.type === 'chunk') {
       if (!this.registered) await new Promise(r => this.addEventListener('registered', r, { once: true }));
-      await idb.putChunk(this.trackId, m.seq, m.data);
+      if (!await idb.keepChunk(this.trackId, m.seq, m.data)) this._warnStorage();
       this.chunks = m.seq + 1;
       this.duration = m.duration;
       await idb.updateTrack(this.trackId, { chunks: this.chunks, duration: m.duration });
@@ -105,6 +122,8 @@ export class TrackRecorder extends EventTarget {
   }
 
   async stop() {
+    // Beenden während des Startens (z. B. direkt nach dem Klick): erst fertig starten, dann sauber beenden
+    if (this.state === 'starting') await this.startP.catch(() => {});
     if (this.state !== 'recording') return;
     this.state = 'stopping';
     this.node.port.postMessage('stop');
@@ -113,6 +132,7 @@ export class TrackRecorder extends EventTarget {
     this.worker.terminate();
     await this.ctx.close().catch(() => {});
     if (this.writable) { await this.writeChain; await this.writable.close().catch(() => {}); }
+    this.unlock?.();
     this.state = 'stopped';
     return res;
   }
@@ -148,9 +168,14 @@ export class Uploader extends EventTarget {
         if (t.finalized || t.orphan || (t.kind || 'audio') !== this.kind) continue;
         try { await this._uploadTrack(t); }
         catch (e) {
+          if (e.status === 404 || e.status === 403) {
+            delete this.progress[t.trackId]; // hier gibt es nichts mehr hochzuladen
+            await idb.updateTrack(t.trackId, { orphan: true }).catch(() => {});
+            this._emit();
+            continue;
+          }
           this.progress[t.trackId] = { ...(this.progress[t.trackId] || {}), error: e.message };
           this._emit();
-          if (e.status === 404 || e.status === 403) { await idb.updateTrack(t.trackId, { orphan: true }); continue; }
           await new Promise(r => setTimeout(r, 3000));
           this.again = true;
         }
@@ -192,8 +217,8 @@ export class Uploader extends EventTarget {
         }
         return;
       }
-      const ch = await idb.getChunk(t.trackId, next);
-      if (!ch) { next++; continue; }
+      // Fehlt ein Häppchen, geht ein leeres an seine Stelle. Ohne es nähme der Server die folgenden nie an.
+      const ch = await idb.getChunk(t.trackId, next) || { data: new Blob([]) };
       const t0 = performance.now();
       const r = await this._req(`${base}/${t.trackId}/chunk?seq=${next}`, { method: 'POST', body: ch.data }, t.roomId);
       next = r.next;

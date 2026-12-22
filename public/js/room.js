@@ -61,8 +61,8 @@ async function init() {
   $('#lobbySettings').onclick = openSettings;
   $('#joinForm').onsubmit = e => { e.preventDefault(); join(); };
   await startPreview();
-  uploader.kick(); // evtl. Reste aus früheren Sitzungen hochladen
-  videoUploader.kick();
+  await idb.retryOrphans().catch(e => console.warn(e));
+  resumeUploads(); // evtl. Reste aus früheren Sitzungen hochladen
 }
 
 // Zeile unter „Raum betreten“: zeigt auf einen Blick, womit aufgenommen wird
@@ -434,6 +434,7 @@ async function onWsMessage(m) {
     case 'rec-start': onRecStart(m); break;
     case 'rec-stop': if (recSession && m.sessionId === recSession.sessionId) { toast(`Aufnahme beendet${m.by ? ' von ' + m.by : ''}`); stopLocal(); } break;
     case 'room-video': setRoomVideo(m.video, true); break;
+    case 'error': toast(m.message, { error: true, ms: 8000 }); break;
     case 'marker': toast(`🚩 Marker bei ${fmtTime(m.t)}${m.by ? ' (' + m.by + ')' : ''}`); break;
     default: break;
   }
@@ -1164,11 +1165,13 @@ async function onRecStart(info) {
   r.addEventListener('warn', e => toast(e.detail, { error: true, ms: 6000 }));
   try {
     await r.start();
+    if (rec !== r) return; // inzwischen schon wieder beendet
     toast(info.by && info.by !== myName ? `Aufnahme gestartet von ${info.by}` : 'Aufnahme läuft');
     if (info.video?.on && prefs.vrecMe && info.by !== myName) toast(vrecBlocked() ? 'Dein Gerät hat keinen Hardware-Encoder für Video – von dir wird nur der Ton aufgenommen.' : 'Deine Kamera wird mit aufgenommen.', { ms: 6000 });
     syncVideoRec();
   } catch (e) {
     console.error(e);
+    if (rec !== r) return;
     toast('Aufnahme konnte nicht starten: ' + e.message, { error: true, ms: 10000 });
     rec = null;
   }
@@ -1601,6 +1604,11 @@ async function logCodec(p) {
 }
 
 // ---------------- Lokale Backups ----------------
+async function resumeUploads() {
+  const again = await idb.closeInterrupted().catch(e => { console.warn(e); return false; });
+  uploader.kick(); videoUploader.kick();
+  if (again) setTimeout(resumeUploads, 30000);
+}
 let backupsTimer = null;
 function refreshBackupsSoon() { clearTimeout(backupsTimer); backupsTimer = setTimeout(refreshBackups, 1000); }
 async function refreshBackups() {

@@ -72,11 +72,12 @@ export class VideoRecorder extends EventTarget {
   }
   async _on(m) {
     if (m.type === 'started') {
+      this.unlock = await idb.holdRecording(this.trackId);
       Object.assign(this, { width: m.width, height: m.height });
       await idb.putTrack({
         trackId: this.trackId, kind: 'video', sessionId: this.sessionId, roomId: this.roomId, roomName: this.roomName, name: this.name,
         clientId: this.clientId, audioTrack: this.audioTrack, createdAt: Date.now(), startServerTime: Math.round(this.serverNow(m.epochMs)),
-        width: m.width, height: m.height, bitrate: m.bitrate, chunks: 0, uploadedNext: 0, ended: false, finalized: false, duration: 0, registered: false,
+        width: m.width, height: m.height, bitrate: m.bitrate, chunks: 0, uploadedNext: 0, ended: false, finalized: false, duration: 0, registered: false, locked: true,
       });
       await this._openBackup();
       this.dispatchEvent(new Event('started'));
@@ -120,6 +121,7 @@ export class VideoRecorder extends EventTarget {
     if (this.chunks) await idb.updateTrack(this.trackId, { ended: true, chunks: this.chunks }).catch(() => {});
     else await idb.deleteTrack(this.trackId).catch(() => {});
     if (this.writable) { await this.writeChain; await this.writable?.close().catch(() => {}); }
+    this.unlock?.();
     this.state = 'stopped';
   }
 }

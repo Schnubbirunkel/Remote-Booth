@@ -80,12 +80,12 @@ async function init() {
   mergeCuts();
   $('#title').value = session.name;
   document.title = session.name + ' · Editor';
-  await loadSources();
+  const grown = await loadSources();
   const migrated = migrateToV2();
   const added = syncSources();
   await loadTracks();
   autoApplyPresets();
-  if (migrated || added) save();
+  if (migrated || added || grown) save();
   if (migrated) setTimeout(() => toast('Bearbeitung auf Spuren mit Clips umgestellt – bisherige Schnitte sind erhalten.', { ms: 6000 }), 600);
   $('#loading').remove();
   setZoomFromSlider();
@@ -192,6 +192,7 @@ function setupChrome() {
   $('#exportBtn').onclick = openExport;
   setTimeout(() => pollExport(true), 800);
   $('#addFile').onchange = uploadExtra;
+  $('#addFile').addEventListener('cancel', () => { importLane = null; });
   $('#zoom').oninput = () => zoomBy(sliderZoom() / pps);
   scroller.addEventListener('scroll', () => { draw(); updateBars(); });
   $('#tlWrap').addEventListener('scroll', updateBars);
@@ -299,9 +300,9 @@ function renderHeads() {
         ${g ? `<span class="gchip" style="--g:${esc(g.color || '#7c8cff')}" title="Spurgruppe: Schnitte und Verschieben wirken auf alle Spuren der Gruppe">⛓ <span translate="no">${esc(g.name)}</span></span>` : ''}</div>`;
     const gain = $('[data-a=gain]', h);
     let gainSnap = null;
-    gain.onpointerdown = () => { gainSnap = JSON.stringify(edl); };
+    gain.onpointerdown = gain.onkeydown = () => { gainSnap = JSON.stringify(edl); };
     gain.oninput = () => { $('.db', h).textContent = fmtDb(+gain.value); e.gainDb = +gain.value; draw(); };
-    gain.onchange = () => { pushUndoSnapshot(gainSnap); e.gainDb = +gain.value; changed(false); };
+    gain.onchange = () => { pushUndoSnapshot(gainSnap); gainSnap = null; e.gainDb = +gain.value; changed(false); };
     gain.ondblclick = () => { snapshot(); e.gainDb = 0; gain.value = 0; $('.db', h).textContent = fmtDb(0); changed(); };
     $('[data-a=m]', h).onclick = () => { snapshot(); e.mute = !e.mute; changed(); };
     $('[data-a=s]', h).onclick = () => { e.solo = !e.solo; changed(); };
@@ -657,7 +658,7 @@ function onKey(e) {
   else if (k === 'm' || k === 'M') muteSelection();
   else if (k === 'k' || k === 'K') addMarker();
   else if (k === 'b' || k === 'B') toggleBypass();
-  else if (k === 'h' || k === 'H') { const ids = [...selLaneSet()]; if (ids.length) { for (const id of ids) tEdl(id).envShow = !tEdl(id).envShow; renderHeads(); draw(); } }
+  else if (k === 'h' || k === 'H') { const ids = [...selLaneSet()]; if (ids.length) { for (const id of ids) tEdl(id).envShow = !tEdl(id).envShow; renderHeads(); draw(); save(); } }
   else if (k === 'Escape') { if (!sel && !selClips.size) { selTracks.clear(); markHeads(); } sel = null; selClips.clear(); updateSelUi(); draw(); }
   else if (k === 'ArrowLeft') { e.preventDefault(); seek(playhead - (e.shiftKey ? 1 : 5)); }
   else if (k === 'ArrowRight') { e.preventDefault(); seek(playhead + (e.shiftKey ? 1 : 5)); }
@@ -688,9 +689,9 @@ function updateSelUi() {
 
 // ---------------- Bearbeiten ----------------
 function snapshot() { undoStack.push(JSON.stringify(edl)); if (undoStack.length > 200) undoStack.shift(); redoStack.length = 0; }
-function pushUndoSnapshot(s) { if (s) { undoStack.push(s); redoStack.length = 0; } }
-function undo() { if (!undoStack.length) return; redoStack.push(JSON.stringify(edl)); edl = JSON.parse(undoStack.pop()); changed(true, true); }
-function redo() { if (!redoStack.length) return; undoStack.push(JSON.stringify(edl)); edl = JSON.parse(redoStack.pop()); changed(true, true); }
+function pushUndoSnapshot(s) { if (s) { undoStack.push(s); if (undoStack.length > 200) undoStack.shift(); redoStack.length = 0; } }
+function undo() { if (!undoStack.length) return; redoStack.push(JSON.stringify(edl)); edl = JSON.parse(undoStack.pop()); growClips(); changed(true, true); }
+function redo() { if (!redoStack.length) return; undoStack.push(JSON.stringify(edl)); edl = JSON.parse(redoStack.pop()); growClips(); changed(true, true); }
 
 function changed(rerenderHeads = true, fromHistory = false) {
   mergeCuts();
@@ -698,6 +699,7 @@ function changed(rerenderHeads = true, fromHistory = false) {
   playhead = Math.min(playhead, editTotal());
   renderAll();
   save();
+  tracks.forEach(wireTrack); // neue Spuren (Duplikat, Rückgängig) auch während der Wiedergabe über Effekte und Lautstärke führen
   if (playing) resyncAll();
   applyAllFx();
   if (fxOpen) renderFxPanel();
@@ -1300,6 +1302,11 @@ setInterval(async () => {
     const s = await api(`/api/sessions/${sid}`);
     const changedBytes = s.tracks.some(t => t.bytes !== session.tracks.find(x => x.id === t.id)?.bytes) || s.tracks.length !== session.tracks.length;
     session = { ...s, edl: session.edl };
+    if (!changedBytes) { // auch ohne neue Daten kann die Aufnahme jetzt abgeschlossen sein
+      for (const t of s.tracks) if (sources.has(t.id)) sources.get(t.id).t = t;
+      updateLiveBadge();
+      if (growClips()) save();
+    }
     if (changedBytes) {
       await loadSources();
       for (const tr of tracks) for (const [key, p] of tr.players) { const srcId = key.split('|')[0], st = sources.get(srcId); if (st) p.el.src = `/api/sessions/${sid}/tracks/${srcId}/audio?v=${st.t.bytes}`; }
@@ -1891,7 +1898,7 @@ async function pollNormalize(m, ids) {
   }
   if (j.state === 'running') return setTimeout(() => pollNormalize(m, ids), 800);
   if (j.state === 'error') { toast('Messung fehlgeschlagen: ' + j.error, { error: true, ms: 8000 }); if (m.isConnected) $('[data-go]', m).disabled = false; return; }
-  if (j.state !== 'done') return;
+  if (j.state !== 'done') { toast('Messung wurde unterbrochen (Server neu gestartet).', { error: true }); if (m.isConnected) $('[data-go]', m).disabled = false; return; }
   applyNormalize(m, ids, j.results || {});
 }
 
@@ -2517,9 +2524,24 @@ function roundRect(c, x, y, w, h, r) {
   c.arcTo(x, y + h, x, y, r); c.arcTo(x, y, x + w, y, r); c.closePath();
 }
 
+const incomplete = t => t.kind === 'rec' && !(t.ended && t.nextSeq >= (t.totalChunks || 0));
+function updateLiveBadge() { $('#liveBadge').classList.toggle('hidden', !(session.live || session.tracks.some(incomplete))); }
+// Clips noch nicht fertig hochgeladener Aufnahmen wachsen bis zu deren Ende mit, auch wenn der Editor zwischendurch zu war.
+// c.live = Länge der Aufnahme, als der Clip bis an ihr Ende reichte. Passt das nicht mehr, wurde sein Ende geschnitten.
+function growClips() {
+  let grown = false;
+  for (const c of edl.clips || []) {
+    const s = sources.get(c.src);
+    if (c.live == null || !s) continue;
+    if (Math.abs(c.in + c.len - c.live) > 0.06) { delete c.live; grown = true; continue; }
+    if (s.dur > c.live + 0.01) { c.len = s.dur - c.in; c.live = s.dur; grown = true; }
+    if (!incomplete(s.t)) { delete c.live; grown = true; }
+  }
+  return grown;
+}
+
 async function loadSources() {
-  const live = session.live || session.tracks.some(t => t.kind === 'rec' && !(t.ended && t.nextSeq >= (t.totalChunks || 0)));
-  $('#liveBadge').classList.toggle('hidden', !live);
+  updateLiveBadge();
   const old = sources;
   const next = new Map();
   await Promise.all(session.tracks.map(async t => {
@@ -2533,13 +2555,12 @@ async function loadSources() {
       s.peaks = new Uint8Array(await res.arrayBuffer());
     } catch (e) { toast(`${t.name}: ${e.message}`, { error: true }); }
     s.dur = Math.max(t.duration || 0, s.peaks.length / s.pps);
-    // Läuft die Aufnahme noch: Clips, die bis zum bisherigen Ende reichten, mitwachsen lassen
-    if (prev && s.dur > prev.dur + 0.01 && edl.clips) {
-      for (const c of edl.clips) if (c.src === t.id && c.in + c.len >= prev.dur - 0.06) c.len = s.dur - c.in;
-    }
+    // Bearbeitungen aus Versionen ohne c.live: solange der Editor offen ist, wachsen Clips am bisherigen Ende mit
+    if (prev && s.dur > prev.dur + 0.01) for (const c of edl.clips || []) if (c.live == null && c.src === t.id && c.in + c.len >= prev.dur - 0.06) c.len = s.dur - c.in;
     next.set(t.id, s);
   }));
   sources = next;
+  return growClips();
 }
 
 // Alte Bearbeitungen (eine Datei je Spur + globale Schnitte) in Spuren mit Clips umwandeln
@@ -2571,7 +2592,7 @@ function migrateToV2() {
     laneOrder.push(t.id);
     for (const [k0, k1] of keep) {
       const a = Math.max(k0, off), b = Math.min(k1, off + dur);
-      if (b - a > 0.01) clips.push({ id: newId('c'), lane: t.id, src: t.id, start: s2e(a), in: a - off, len: b - a, group: null });
+      if (b - a > 0.01) clips.push({ id: newId('c'), lane: t.id, src: t.id, start: s2e(a), in: a - off, len: b - a, group: null, ...(incomplete(t) && b === off + dur ? { live: dur } : {}) });
     }
   });
   const groups = {};
@@ -2602,7 +2623,7 @@ function syncSources() {
     let lid = edl.laneOrder.find(id => edl.tracks[id]?.kind === 'rec' && edl.tracks[id]?.name === t.name &&
       !edl.clips.some(c => c.lane === id && c.start < start + dur && c.start + c.len > start));
     if (!lid) lid = addLane({ name: t.name, kind: 'rec' });
-    edl.clips.push({ id: newId('c'), lane: lid, src: t.id, start, in: 0, len: Math.max(0.1, dur), group: null });
+    edl.clips.push({ id: newId('c'), lane: lid, src: t.id, start, in: 0, len: Math.max(0.1, dur), group: null, ...(incomplete(t) ? { live: Math.max(0.1, dur) } : {}) });
     added = true;
   }
   return added;
@@ -2919,16 +2940,15 @@ function splitAtPlayhead() {
 
 // Bereich [a,b] in den Spuren entfernen; ripple = spätere Clips (und Hüllkurve) rücken nach
 function removeRange(a, b, laneIds, ripple) {
-  const d = b - a;
-  for (const c of [...edl.clips]) {
-    if (!laneIds.has(c.lane)) continue;
-    if (c.start < b && c.start + c.len > a) {
-      const r = splitClip(c, b);
-      if (r && !laneIds.has(r.lane)) continue;
-      splitClip(c, a);
-    }
+  const d = b - a, MIN = 0.005; // kürzere Reste verschwinden mit
+  const keep = [];
+  for (const c of edl.clips) {
+    const end = c.start + c.len;
+    if (!laneIds.has(c.lane) || c.start >= b - 0.0005 || end <= a + 0.0005) { keep.push(c); continue; }
+    if (end - b > MIN) { const r = { ...c, id: newId('c'), start: b, in: c.in + (b - c.start), len: end - b }; delete r.fadeIn; keep.push(r); }
+    if (a - c.start > MIN) { c.len = a - c.start; delete c.fadeOut; keep.push(c); }
   }
-  edl.clips = edl.clips.filter(c => !(laneIds.has(c.lane) && c.start >= a - 0.0005 && c.start + c.len <= b + 0.0005));
+  edl.clips = keep;
   if (!ripple) return;
   for (const c of edl.clips) if (laneIds.has(c.lane) && c.start >= b - 0.0005) c.start -= d;
   for (const id of laneIds) {
@@ -2941,6 +2961,11 @@ function removeRange(a, b, laneIds, ripple) {
   }
 }
 
+// Aus allen Spuren geschnitten: Marker dahinter rücken nach, Marker darin entfallen, Kapitel bleiben an der Schnittstelle
+function cutMarkers(a, b) {
+  edl.markers = edl.markers.filter(m => m.chapter || m.t < a || m.t > b).map(m => (m.t > b ? { ...m, t: m.t - (b - a) } : m.chapter && m.t > a ? { ...m, t: a } : m));
+}
+
 // mode: 'ripple' (gewählte Spuren), 'rippleAll' (alle Spuren), 'gap' (Lücke lassen)
 function deleteEdit(mode) {
   const range = sel && Math.abs(sel.b - sel.a) > 0.01;
@@ -2950,7 +2975,7 @@ function deleteEdit(mode) {
     const a = Math.min(sel.a, sel.b), b = Math.max(sel.a, sel.b);
     const lanes = mode === 'rippleAll' ? new Set(edl.laneOrder) : selLaneSet();
     removeRange(a, b, lanes, mode !== 'gap');
-    if (mode === 'rippleAll') edl.markers = edl.markers.filter(m => m.chapter || m.t < a || m.t > b).map(m => (m.chapter && m.t > a && m.t <= b ? { ...m, t: a } : m)).map(m => (m.t > b ? { ...m, t: m.t - (b - a) } : m));
+    if (mode === 'rippleAll') cutMarkers(a, b);
     sel = null; playhead = a;
     changed(false);
     toast(mode === 'gap' ? `${(b - a).toFixed(1)} s gelöscht (Lücke bleibt)` : `${(b - a).toFixed(1)} s herausgeschnitten${mode === 'rippleAll' ? ' (alle Spuren)' : ''}`);
@@ -2963,7 +2988,7 @@ function deleteEdit(mode) {
   } else if (mode === 'rippleAll') {
     // Zeitbereiche der Clips aus allen Spuren entfernen
     const ranges = mergeList(del.map(c => [c.start, c.start + c.len]));
-    for (const [a, b] of ranges.reverse()) removeRange(a, b, new Set(edl.laneOrder), true);
+    for (const [a, b] of ranges.reverse()) { removeRange(a, b, new Set(edl.laneOrder), true); cutMarkers(a, b); }
   } else {
     // je Spur: Clips entfernen, spätere Clips der Spur rücken nach
     const byLane = new Map();

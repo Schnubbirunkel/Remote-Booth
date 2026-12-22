@@ -138,7 +138,7 @@ async function pump(readable, my) {
         if (!encoder && !(await setup(w, h))) break;
         if (t0 == null) {
           t0 = arrived;
-          postMessage({ type: 'started', epochMs: t0 / 1000, width: config.width, height: config.height, bitrate: config.bitrate });
+          postMessage({ type: 'started', epochMs: Date.now() - Math.max(0, now() - t0) / 1000, width: config.width, height: config.height, bitrate: config.bitrate });
         }
         // Die ersten Bilder kommen oft verspätet an → kleinste Verzögerung der ersten 60 Bilder zählt (Lippensynchronität)
         if (n++ < 60) base = Math.min(base, arrived - frame.timestamp);
