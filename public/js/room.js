@@ -273,6 +273,8 @@ async function join() {
   buildStudioChrome();
   if (isMobile()) layoutMode = 'spotlight';
   addTile('me', { name: myName, local: true, stream: localStream });
+  watchMic();
+  navigator.mediaDevices.addEventListener('devicechange', reviveMic);
   layoutTiles(true);
   connectWs();
   startMeterLoop();
@@ -426,7 +428,10 @@ async function onWsMessage(m) {
     case 'peer-name': { const p = peers.get(m.clientId); if (p) { p.name = m.name; updateTileName(m.clientId, m.name); renderPeople(); } break; }
     case 'peer-status': {
       const p = peers.get(m.clientId);
-      if (p) { p.status = m.status || {}; applyPeerStatus(p); renderPeople(); }
+      if (p) {
+        if (m.status?.micLost && !p.status.micLost && recSession) toast(`Das Mikrofon von ${p.name} ist ausgefallen.`, { error: true, ms: 15000 });
+        p.status = m.status || {}; applyPeerStatus(p); renderPeople();
+      }
       break;
     }
     case 'signal': peers.get(m.from)?.onSignal(m.data); break;
@@ -657,6 +662,7 @@ function applyPeerStatus(p) {
   t.micoff.classList.toggle('hidden', s.mic !== false);
   const badges = [];
   if (s.rec) badges.push(`<span class="badge rec"><span class="dot pulse"></span>REC</span>`);
+  if (s.micLost) badges.push('<span class="badge warn">Mikrofon ausgefallen</span>');
   if (s.upload && !(s.rec && s.uploadOk)) badges.push(`<span class="badge ${s.uploadOk ? 'ok' : ''}">${esc(s.upload)}</span>`);
   setBadges(t, badges.join(''));
 }
@@ -888,6 +894,39 @@ function startMeterLoop() {
 const micOn = () => localStream?.getAudioTracks().some(t => t.enabled) ?? false;
 const camOn = () => localStream?.getVideoTracks().some(t => t.readyState === 'live') ?? false;
 
+// Mikrofonausfall: Gerät abgezogen (ended, kommt nicht von selbst zurück) oder vom System stummgeschaltet (muted, oft nur kurz)
+let micLost = false, micTimer = null;
+const micEnded = () => !localStream?.getAudioTracks().some(t => t.readyState === 'live');
+function watchMic() {
+  for (const t of localStream.getAudioTracks()) for (const ev of ['ended', 'mute', 'unmute']) t.addEventListener(ev, checkMic);
+  checkMic();
+}
+function checkMic() {
+  clearTimeout(micTimer);
+  if (micEnded()) setMicLost(true);
+  else if (localStream.getAudioTracks().every(t => t.muted)) micTimer = setTimeout(() => setMicLost(true), 2000);
+  else setMicLost(false);
+}
+function setMicLost(lost) {
+  if (lost !== micLost) {
+    micLost = lost;
+    if (!lost) toast('Dein Mikrofon ist wieder da.');
+    else if (rec) toast('Dein Mikrofon ist ausgefallen. Beendet die Aufnahme und startet sie neu, dann wird es neu verbunden.', { error: true, ms: 15000 });
+    sendStatus();
+    if (lost) reviveMic();
+  }
+  renderMicLost();
+}
+function renderMicLost() {
+  $('#micBadge').classList.toggle('hidden', !micLost);
+  $('#micBadge').textContent = rec ? 'Mikrofon ausgefallen – deine Spur nimmt nur Stille auf' : 'Mikrofon ausgefallen';
+}
+// Neu verbinden geht nur zwischen zwei Aufnahmen, die laufende hängt an der alten Tonspur
+const reviveMic = () => applyLater(async () => {
+  if (!micLost || !micEnded() || rec) return;
+  try { await applyMic(); } catch (e) { console.warn('Mikrofon nicht verfügbar', e); }
+});
+
 function renderMicCam() {
   $('#micBtn').innerHTML = micOn() ? icon.mic : icon.micOff;
   $('#micBtn').classList.toggle('off', !micOn());
@@ -952,6 +991,7 @@ async function applyMic() {
   nt.enabled = micOn();
   for (const t of localStream.getAudioTracks()) { t.stop(); localStream.removeTrack(t); }
   localStream.addTrack(nt);
+  watchMic();
   for (const p of peers.values()) await p.setAudioTrack(nt);
   tiles.get('me').level = levelOf(localStream);
   sendStatus();
@@ -1084,7 +1124,7 @@ let statusTimer = null;
 function sendStatusSoon() { clearTimeout(statusTimer); statusTimer = setTimeout(sendStatus, 400); }
 function sendStatus() {
   const up = myUploadText();
-  wsSend({ type: 'status', status: { mic: micOn(), cam: camOn(), rec: !!rec, video: vrecState(), upload: up?.text || '', uploadOk: !!up?.ok,
+  wsSend({ type: 'status', status: { mic: micOn(), micLost, cam: camOn(), rec: !!rec, video: vrecState(), upload: up?.text || '', uploadOk: !!up?.ok,
     camStream: localStream?.id || '', screen: screenStream ? screenStream.id : '' } });
   updateLocalTile();
   renderPeople();
@@ -1155,6 +1195,11 @@ async function onRecStart(info) {
   recSession = { sessionId: info.sessionId, startAt: info.startAt, video: info.video || null };
   vrecTries = 0; vrecFailed = ''; lastVideoId = null;
   renderRecBtn();
+  if (micLost) {
+    const mine = recSession;
+    await reviveMic();
+    if (recSession !== mine) return; // inzwischen beendet
+  }
   const r = new TrackRecorder({
     stream: localStream, sessionId: info.sessionId, roomId, roomName: roomInfo.name, name: myName,
     clientId: myId, bitrate: prefs.bitrate, serverNow, backupDir,
@@ -1175,7 +1220,7 @@ async function onRecStart(info) {
     toast('Aufnahme konnte nicht starten: ' + e.message, { error: true, ms: 10000 });
     rec = null;
   }
-  renderRecBtn(); sendStatus();
+  renderRecBtn(); renderMicLost(); sendStatus();
 }
 
 async function stopLocal() {
@@ -1186,6 +1231,7 @@ async function stopLocal() {
   stopVrec();
   if (!r) return;
   await r.stop();
+  renderMicLost(); reviveMic();
   uploader.kick();
   sendStatus();
   refreshBackups();

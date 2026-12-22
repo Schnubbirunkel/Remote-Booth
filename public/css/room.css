@@ -185,7 +185,8 @@ body.room { overflow: hidden; }
   #uploadBadge.ok { display: none !important; }
   #inviteBtn span { display: none; }
   #inviteBtn { width: 36px; padding: 0; }
-  #connBadge { position: absolute; left: 8px; right: 8px; top: calc(100% + 6px); z-index: 60; white-space: normal; height: auto; padding: 6px 10px; background: #4a3a18; }
+  #connBadge, #micBadge { position: absolute; left: 8px; right: 8px; top: calc(100% + 6px); z-index: 60; white-space: normal; height: auto; padding: 6px 10px; background: #4a3a18; }
+  #connBadge:not(.hidden) + #micBadge { top: calc(100% + 58px); }
 
   #dock { margin-bottom: env(safe-area-inset-bottom); padding: 7px; gap: 4px; max-width: calc(100vw - 12px); }
   #screenBtn { display: none; }
