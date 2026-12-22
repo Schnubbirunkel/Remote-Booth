@@ -687,6 +687,8 @@ export function setupAssist(ed) {
     // Bearbeitung geändert (egal in welcher Ansicht, auch Rückgängig oder anderes Gerät)
     changed() { dirty = true; if (on) render(); },
     tick, paintSel,
+    // Text zu einer Stelle blättern (Klick in die Übersicht)
+    show(t) { const w = on && !dirty && nearest(t); userScroll = 0; if (w && els[w.k]) reveal(els[w.k]); },
     checkRemote(r) { if ((r.transcriptsAt || 0) > transcriptsAt) loadTranscripts().catch(() => {}); },
     // true = Taste ist erledigt
     onKey(e) {

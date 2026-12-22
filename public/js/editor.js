@@ -113,6 +113,7 @@ async function init() {
     get session() { return session; }, get edl() { return edl; }, get sources() { return sources; }, get sel() { return sel; },
     get playhead() { return playhead; }, get playing() { return playing; }, get pps() { return pps; }, get scrollLeft() { return Math.round(scroller.scrollLeft); },
     total: editTotal, redraw: draw, snapshot, touch, seek, contextMenu, startExport, addSourceClip, clientId: myClient,
+    onWheel,
     get exportFades() { return { fadeIn: expPrefs.fadeIn, fadeOut: expPrefs.fadeOut }; },
   });
 }
@@ -191,9 +192,11 @@ function setupChrome() {
   $('#exportBtn').onclick = openExport;
   setTimeout(() => pollExport(true), 800);
   $('#addFile').onchange = uploadExtra;
-  $('#zoom').oninput = () => { const center = playhead; setZoomFromSlider(); scrollTo(center); renderAll(); saveView(); };
+  $('#zoom').oninput = () => zoomBy(sliderZoom() / pps);
   scroller.addEventListener('scroll', () => { draw(); updateBars(); });
   $('#tlWrap').addEventListener('scroll', updateBars);
+  // Der Platz für die Spuren ändert sich auch ohne Fenstergröße, z. B. wenn das Video auf- oder zugeht
+  new ResizeObserver(() => { if (tracks.length) renderView(); }).observe($('#tlWrap'));
   setupScrollbars();
   setupTouchGestures();
   setupSafariPinch();
@@ -258,9 +261,9 @@ function setupToolMenus() {
 
 function setZoomFromSlider() {
   // 0..1000 → 0,02 … 400 px/s (logarithmisch) – reicht von mehreren Stunden bis zu einzelnen Silben
-  const v = +$('#zoom').value / 1000;
-  pps = ZMIN * Math.pow(ZMAX / ZMIN, v);
+  pps = sliderZoom();
 }
+function sliderZoom() { return ZMIN * Math.pow(ZMAX / ZMIN, +$('#zoom').value / 1000); }
 function setSliderFromZoom() { $('#zoom').value = Math.round((Math.log(pps / ZMIN) / Math.log(ZMAX / ZMIN)) * 1000); }
 function fitAll() {
   const w = scroller.clientWidth - 20;
@@ -313,10 +316,18 @@ function renderHeads() {
 }
 const fmtDb = v => (v > 0 ? '+' : '') + v.toFixed(1) + ' dB';
 
+// Breite der Zeitachse: hinter dem Ende bleibt etwas Platz zum Ablegen, aber höchstens ein Viertel der Ansicht.
+// Passt alles in die Ansicht, gibt es nichts zu scrollen.
+function timelineWidth() {
+  const w = scroller.clientWidth, end = Math.ceil(editTotal() * pps) + 20;
+  return end <= w + 1 ? w : Math.ceil(end + Math.min(30 * pps, w / 4));
+}
+// Weiteste Scrollposition, bei der das Ende der Aufnahme noch am rechten Rand steht
+const scrollEnd = () => Math.max(0, Math.ceil(editTotal() * pps) + 20 - scroller.clientWidth);
+
 // Leichte Variante beim Zoomen/Scrollen: nur Breite anpassen und zeichnen (Bearbeitungsliste bleibt)
 function renderView() {
-  const W = Math.max(scroller.clientWidth, Math.ceil((editTotal() + 30) * pps) + 200);
-  $('#spacer').style.width = W + 'px';
+  $('#spacer').style.width = timelineWidth() + 'px';
   draw();
   updateBars();
 }
@@ -324,8 +335,7 @@ function renderAll() {
   ovDirty = true;
   mergeCuts();
   buildLanes();
-  const W = Math.max(scroller.clientWidth, Math.ceil((editTotal() + 30) * pps) + 200);
-  $('#spacer').style.width = W + 'px';
+  $('#spacer').style.width = timelineWidth() + 'px';
   const H = RULER + LANE * Math.max(1, tracks.length);
   scroller.style.height = H + 'px';
   $('#spacer').style.height = H + 'px';
@@ -595,12 +605,15 @@ function onPointerDown(ev) {
 
 function autoScroll(clientX) {
   const r = scroller.getBoundingClientRect();
-  if (clientX > r.right - 30) scroller.scrollLeft += 20;
+  if (clientX > r.right - 30) {
+    $('#spacer').style.width = timelineWidth() + 'px'; // ein Clip kann beim Ziehen über das bisherige Ende hinauswachsen
+    scroller.scrollLeft += 20;
+  }
   else if (clientX < r.left + 30) scroller.scrollLeft -= 20;
 }
 
 // Mausrad/Trackpad irgendwo im Spurbereich (auch Spurköpfe, Lineal, leere Fläche, Scrollbalken, Übersicht):
-//  Strg/Pinch = Zoom · waagerecht/Umschalt = Zeitachse · senkrecht = Spuren (oder Zeitachse, wenn alle Spuren passen)
+//  Strg/Pinch = Zoom · sonst Zeitachse, egal wie viel Platz die Spuren haben · über Spurköpfen und senkrechtem Balken = Spuren
 function onWheel(e) {
   if (e.target.closest('.modal, .ctx, #fxPanel, #poolPanel, #textView')) return;
   e.preventDefault();
@@ -612,24 +625,16 @@ function onWheel(e) {
   }
   if (e.ctrlKey || e.metaKey) {
     zoomAt(pps * Math.exp(-e.deltaY * (Math.abs(e.deltaY) < 30 ? 0.01 : 0.0025)), e.target.closest('#heads') ? null : e.clientX);
-    markManual();
     return;
   }
   const k = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? scroller.clientWidth : 1;
   let dx = e.deltaX * k, dy = e.deltaY * k;
   if (e.shiftKey && !dx) { dx = dy; dy = 0; }
   const wrap = $('#tlWrap');
-  const vOverflow = wrap.scrollHeight > wrap.clientHeight + 4;
-  const horizontalOnly = e.target.closest('#ovrow, #hbar');
-  if (e.target.closest('#vbar')) { wrap.scrollTop += dy || dx; }
-  else if (Math.abs(dy) > Math.abs(dx)) {
-    if (vOverflow && !horizontalOnly) wrap.scrollTop += dy; else scroller.scrollLeft += dy;
-  } else scroller.scrollLeft += dx;
-  markManual();
+  const vOverflow = wrap.scrollHeight > wrap.clientHeight + 1;
+  if (e.target.closest('#vbar') || (vOverflow && !e.shiftKey && Math.abs(dy) > Math.abs(dx) && e.target.closest('#heads'))) wrap.scrollTop += dy || dx;
+  else scroller.scrollLeft += Math.abs(dy) > Math.abs(dx) ? dy : dx;
 }
-// Wer selbst scrollt, dem läuft die Ansicht beim Abspielen kurz nicht hinterher
-let lastManual = 0;
-const markManual = () => { lastManual = performance.now(); };
 
 function onKey(e) {
   if (e.target.closest('input, textarea, select') && e.target.type !== 'range') return;
@@ -1020,6 +1025,7 @@ async function play() {
   if (playhead >= editTotal() - 0.05) playhead = 0;
   if (sel && Math.abs(sel.b - sel.a) > 0.01 && (playhead < sel.a || playhead >= sel.b)) playhead = Math.min(sel.a, sel.b);
   playing = true;
+  followReset(true);
   clock = { e: playhead, perf: performance.now() };
   resyncAll();
   renderPlayBtn();
@@ -1036,6 +1042,7 @@ function seek(t, keepScroll) {
   if (!playing) saveView();
   clock = { e: playhead, perf: performance.now() };
   if (playing) resyncAll();
+  followReset(!keepScroll);
   if (!keepScroll) {
     const x = playhead * pps - scroller.scrollLeft;
     if (x < 0 || x > scroller.clientWidth) scrollTo(playhead);
@@ -1047,6 +1054,23 @@ function renderPlayBtn() { $('#playBtn').innerHTML = playing ? icon.pause : icon
 function resyncAll() {
   lastSeekAt = performance.now();
   for (const tr of tracks) syncLane(tr, playhead, true, performance.now());
+}
+
+// Ansicht beim Abspielen mitführen. Wer selbst scrollt oder zoomt, behält seine Ansicht: Ist der Abspielkopf noch zu sehen,
+// läuft sie ab dort weiter mit. Ist er nicht zu sehen, bleibt sie stehen, bis er hineinläuft oder neu gestartet/gesprungen wird.
+const follow = { on: true, x: null, force: true, left: 0, pps: 0 };
+function followReset(force) { follow.x = null; follow.force = force; }
+function followPlayhead() {
+  const w = scroller.clientWidth, x = playhead * pps - scroller.scrollLeft, visible = x >= 0 && x <= w;
+  if (follow.x == null || follow.pps !== pps || Math.abs(scroller.scrollLeft - follow.left) > 1.5 || (!follow.on && visible)) {
+    follow.on = visible || (follow.x == null && follow.force);
+    follow.x = visible ? Math.max(w / 2, x) : w / 2;
+  }
+  if (follow.on) {
+    if (x < 0 || x > w + 50) scrollTo(playhead);
+    else if (x > follow.x) scroller.scrollLeft = Math.max(scroller.scrollLeft, Math.min(playhead * pps - follow.x, scrollEnd()));
+  }
+  follow.left = scroller.scrollLeft; follow.pps = pps;
 }
 
 function frame(now) {
@@ -1084,12 +1108,7 @@ function frame(now) {
       p.linearRampToValueAtTime(env.length ? envGainAt(env, playhead + 0.04) : 1, t + 0.04);
     }
   }
-  if (now - lastManual > 1500) {
-    const half = scroller.clientWidth / 2;
-    const x = playhead * pps - scroller.scrollLeft;
-    if (x > half) scroller.scrollLeft = playhead * pps - half;
-    else if (x < 0) scroller.scrollLeft = Math.max(0, playhead * pps - 40);
-  }
+  followPlayhead();
   draw();
 }
 
@@ -1990,7 +2009,6 @@ function setupScrollbars() {
       const move = m => {
         const d = (horiz ? m.clientX : m.clientY) - p0;
         if (horiz) target.scrollLeft = pos + d * ratio; else target.scrollTop = pos + d * ratio;
-        markManual();
       };
       const up = () => { th.classList.remove('drag'); el.removeEventListener('pointermove', move); el.removeEventListener('pointerup', up); el.removeEventListener('pointercancel', up); saveView(); };
       el.addEventListener('pointermove', move); el.addEventListener('pointerup', up); el.addEventListener('pointercancel', up);
@@ -2047,7 +2065,7 @@ function setupTouchGestures() {
         return;
       }
     }
-    if (mode === 'vscroll') { wrap.scrollTop = g.st0 - (e.clientY - g.y0); markManual(); return; }
+    if (mode === 'vscroll') { wrap.scrollTop = g.st0 - (e.clientY - g.y0); return; }
     if (mode === 'pinch' && pts.size >= 2) {
       cancelAnimationFrame(raf);
       raf = requestAnimationFrame(() => {
@@ -2056,7 +2074,6 @@ function setupTouchGestures() {
         if (Math.abs(nPps - pps) / pps > 0.002) { pps = nPps; setSliderFromZoom(); renderView(); }
         scroller.scrollLeft = Math.max(0, g.t * pps - (c.x - g.left)); // Zeit unter den Fingern bleibt dort
         wrap.scrollTop = g.st0 - (c.y - g.c0.y);
-        markManual();
         draw(); updateBars();
       });
     }
@@ -2175,6 +2192,24 @@ function sizeOverviewRow() {
   if (row && row.style.height !== h + 'px') { row.style.height = h + 'px'; ovDirty = true; }
 }
 
+// Rahmen des sichtbaren Ausschnitts in der Übersicht: [links, rechts] in Pixeln, immer ganz innerhalb und mindestens 6 px breit
+function ovFrame(w) {
+  const k = w / Math.max(0.001, editTotal()) / pps;
+  const a = Math.max(0, Math.min(w - 6, scroller.scrollLeft * k));
+  return [a, Math.max(a + 6, Math.min(w, (scroller.scrollLeft + scroller.clientWidth) * k))];
+}
+// Was liegt unter dem Zeiger? 'l'/'r' = Rand (zoomen), 'in' = Rahmen, null = daneben.
+// Ist der Rahmen schmal (lange Aufnahme, nah herangezoomt), lässt er sich nur verschieben, sonst träfe man immer den Rand.
+function ovHit(x, w) {
+  const [a, b] = ovFrame(w);
+  if (b - a >= 28) {
+    if (Math.abs(x - a) < 7) return 'l';
+    if (Math.abs(x - b) < 7) return 'r';
+  }
+  const pad = Math.max(0, (16 - (b - a)) / 2);
+  return x >= a - pad && x <= b + pad ? 'in' : null;
+}
+
 function drawOverview() {
   if (!ov || !tracks.length) return;
   sizeOverviewRow();
@@ -2197,15 +2232,16 @@ function drawOverview() {
     c.fillStyle = 'rgba(124,140,255,.25)';
     c.fillRect(X(Math.min(sel.a, sel.b)), 0, Math.max(1, X(Math.abs(sel.b - sel.a))), h);
   }
-  // Sichtbarer Ausschnitt
-  const v0 = scroller.scrollLeft / pps, v1 = (scroller.scrollLeft + scroller.clientWidth) / pps;
-  const fx0 = Math.max(0, X(v0)), fx1 = Math.min(w, Math.max(fx0 + 3, X(v1)));
-  c.fillStyle = 'rgba(0,0,0,.28)';
-  c.fillRect(0, 0, fx0, h); c.fillRect(fx1, 0, w - fx1, h);
-  c.fillStyle = 'rgba(124,140,255,.12)';
-  c.fillRect(fx0, 0, fx1 - fx0, h);
-  c.strokeStyle = '#e9ecf3'; c.lineWidth = 1.5;
-  c.strokeRect(fx0 + 0.75, 0.75, Math.max(2, fx1 - fx0 - 1.5), h - 1.5);
+  // Sichtbarer Ausschnitt der Spuren (in der Textansicht sind sie verdeckt)
+  if (!assist?.textMode) {
+    const [fx0, fx1] = ovFrame(w);
+    c.fillStyle = 'rgba(0,0,0,.28)';
+    c.fillRect(0, 0, fx0, h); c.fillRect(fx1, 0, w - fx1, h);
+    c.fillStyle = 'rgba(124,140,255,.12)';
+    c.fillRect(fx0, 0, fx1 - fx0, h);
+    c.strokeStyle = '#e9ecf3'; c.lineWidth = 1.5;
+    c.strokeRect(fx0 + 0.75, 0.75, Math.max(2, fx1 - fx0 - 1.5), h - 1.5);
+  }
   // Abspielkopf
   c.fillStyle = '#ffffff';
   c.fillRect(Math.round(X(playhead)), 0, 1.5, h);
@@ -2218,33 +2254,38 @@ function setupOverview() {
     return Math.max(0, Math.min(1, (clientX - r.left) / r.width)) * editTotal();
   };
   // Ausschnitt so verschieben, dass Zeit t an Position frac (0..1) des sichtbaren Bereichs liegt
-  const showAt = (t, frac) => { scroller.scrollLeft = Math.max(0, t * pps - scroller.clientWidth * frac); markManual(); };
+  const showAt = (t, frac) => { scroller.scrollLeft = Math.max(0, Math.min(scrollEnd(), t * pps - scroller.clientWidth * frac)); };
   ov.addEventListener('pointerdown', e => {
     e.preventDefault();
     const r = ov.getBoundingClientRect();
-    const total = Math.max(0.001, editTotal());
-    const X = t => (t / total) * r.width;
     const v0 = scroller.scrollLeft / pps, v1 = (scroller.scrollLeft + scroller.clientWidth) / pps;
-    const x = e.clientX - r.left, fx0 = X(v0), fx1 = X(v1);
-    const edge = Math.abs(x - fx0) < 7 ? 'l' : Math.abs(x - fx1) < 7 ? 'r' : null;
+    const hit = ovHit(e.clientX - r.left, r.width), edge = hit === 'l' || hit === 'r' ? hit : null;
     ov.setPointerCapture(e.pointerId);
     let move;
-    if (edge) {
+    if (assist?.textMode) {
+      // Textansicht: Abspielposition setzen und den Text dorthin blättern
+      const go = m => { const t = tAt(m.clientX); seek(t, true); assist.show(t); };
+      go(e);
+      move = go;
+    } else if (edge) {
       // Rand ziehen: sichtbaren Ausschnitt vergrößern/verkleinern (= Zoom)
-      const fixed = edge === 'l' ? v1 : v0;
+      const fixed = edge === 'l' ? Math.min(v1, editTotal()) : v0;
+      const x0 = e.clientX;
+      let moved = false;
       move = m => {
-        const t = tAt(m.clientX);
-        const a = Math.min(t, fixed), b = Math.max(t, fixed);
-        if (b - a < 0.2) return;
-        pps = Math.max(ZMIN, Math.min(ZMAX, scroller.clientWidth / (b - a)));
+        if (!moved && Math.abs(m.clientX - x0) < 3) return;
+        moved = true;
+        const t = tAt(m.clientX), w = scroller.clientWidth;
+        if (Math.abs(t - fixed) < 0.2) return;
+        pps = Math.max(ZMIN, Math.min(ZMAX, w / Math.abs(t - fixed)));
         setSliderFromZoom(); renderView();
-        scroller.scrollLeft = a * pps; markManual(); draw();
+        scroller.scrollLeft = t < fixed ? fixed * pps - w : fixed * pps; // der andere Rand bleibt stehen, auch an der Zoomgrenze
+        draw(); updateBars();
       };
     } else {
       // Im Rahmen: Rahmen mitziehen. Außerhalb: dorthin springen (Klickpunkt in die Mitte), dann ziehen
-      const inside = x >= fx0 && x <= fx1;
-      const grab = inside ? (tAt(e.clientX) - v0) / Math.max(0.001, v1 - v0) : 0.5;
-      showAt(tAt(e.clientX), grab);
+      const grab = hit ? Math.max(0, Math.min(1, (tAt(e.clientX) - v0) / Math.max(0.001, v1 - v0))) : 0.5;
+      if (!hit) showAt(tAt(e.clientX), grab);
       move = m => showAt(tAt(m.clientX), grab);
     }
     const up = () => { ov.removeEventListener('pointermove', move); ov.removeEventListener('pointerup', up); ov.removeEventListener('pointercancel', up); saveView(); };
@@ -2254,10 +2295,8 @@ function setupOverview() {
   ov.addEventListener('pointermove', e => {
     if (e.buttons) return;
     const r = ov.getBoundingClientRect();
-    const total = Math.max(0.001, editTotal());
-    const fx0 = (scroller.scrollLeft / pps / total) * r.width, fx1 = ((scroller.scrollLeft + scroller.clientWidth) / pps / total) * r.width;
-    const x = e.clientX - r.left;
-    ov.style.cursor = Math.abs(x - fx0) < 7 || Math.abs(x - fx1) < 7 ? 'ew-resize' : x >= fx0 && x <= fx1 ? 'grab' : 'pointer';
+    const hit = assist?.textMode ? null : ovHit(e.clientX - r.left, r.width);
+    ov.style.cursor = hit === 'l' || hit === 'r' ? 'ew-resize' : hit ? 'grab' : 'pointer';
   });
 }
 
@@ -3271,7 +3310,7 @@ function showShortcuts() {
         [k('+') + ' ' + k('−') + ' ' + k('0'), 'Zoom rein / raus / alles'],
         [k(C, 'Mausrad') + ' · Pinch', 'Zoom'],
         [k(A, 'Mausrad'), 'Spurhöhe (vertikaler Zoom)'],
-        ['Mausrad · 2 Finger', 'Scrollen'],
+        ['Mausrad · 2 Finger', 'Zeitachse scrollen (über den Spurköpfen: Spuren)'],
         ['Klick ins Lineal', 'Abspielposition setzen'],
         [k('K'), 'Marker setzen'],
         [k('T'), 'zwischen Spuren und Text wechseln'],

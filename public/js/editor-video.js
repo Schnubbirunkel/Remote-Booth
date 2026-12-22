@@ -30,6 +30,7 @@ export function setupVideo(ed) {
   strip.innerHTML = '<div class="camlabel">Kamera</div><canvas id="camCv"></canvas><div class="ovpad"></div>';
   $('#ovrow').before(row);
   $('#ovrow').after(strip);
+  strip.addEventListener('wheel', ed.onWheel, { passive: false });
   const cv = $('#vidCv'), g = cv.getContext('2d', { alpha: false }), sc = $('#camCv');
 
   let open = false, dirty = true, cams = [], shots = [], segs = [], talk = [], inserts = [], fades = { dips: [], gaps: [] }, uiKey = '';

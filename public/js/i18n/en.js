@@ -195,6 +195,7 @@ export default {
     'Leertaste': 'Space',
     'Mausrad': 'Mouse wheel',
     'Mausrad · 2 Finger': 'Mouse wheel · 2 fingers',
+    'Zeitachse scrollen (über den Spurköpfen: Spuren)': 'Scroll the timeline (over the track headers: tracks)',
     '· Pinch': '· pinch',
 
     // ---------- Login, home ----------
@@ -667,7 +668,6 @@ export default {
     '5 s springen (mit': 'Jump 5 s (with',
     'Zoom': 'Zoom',
     'Zoom rein / raus / alles': 'Zoom in / out / all',
-    'Scrollen': 'Scroll',
     'Spurhöhe (vertikaler Zoom)': 'Track height (vertical zoom)',
     'Marker setzen': 'Add marker',
     'Auswahl & Clips': 'Selection & clips',
