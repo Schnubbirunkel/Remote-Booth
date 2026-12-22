@@ -1,7 +1,7 @@
 name: remote-booth
 services:
   remote-booth:
-    image: ghcr.io/schnubbirunkel/remote-booth:1.8.1@sha256:6f8c141adf3eab0646a891e72fcaad71f79c20b3a5abff2a4420928e23a1fbbc
+    image: ghcr.io/schnubbirunkel/remote-booth:1.8.2@sha256:058b0a8d13623a9f10bbe033c8583074e80a93d8050f388d6f5d68f8cd0f00ad
     container_name: remote-booth
     restart: unless-stopped
     network_mode: bridge
@@ -39,7 +39,7 @@ x-casaos:
   port_map: "8090"
   scheme: http
   icon: https://cdn.jsdelivr.net/gh/Schnubbirunkel/Remote-Booth@gh-pages/apps/io.github.schnubbirunkel.remotebooth/assets/icon.svg
-  version: "1.8.1"
+  version: "1.8.2"
   title:
     en_US: Remote Booth
     de_DE: Remote Booth
