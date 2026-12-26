@@ -112,7 +112,8 @@ async function init() {
     sid,
     get session() { return session; }, get edl() { return edl; }, get sources() { return sources; }, get sel() { return sel; }, get selClips() { return selClips; },
     get playhead() { return playhead; }, get playing() { return playing; }, get pps() { return pps; }, get scrollLeft() { return Math.round(scroller.scrollLeft); },
-    total: editTotal, redraw: draw, snapshot, touch, seek, contextMenu, startExport, exportTarget, showList, changed, addSourceClip, clientId: myClient,
+    total: editTotal, redraw: draw, snapshot, touch, seek, contextMenu, startExport, postExport, exportTarget,
+    get download() { return expPrefs.download; }, showList, changed, addSourceClip, clientId: myClient,
     onWheel,
     get exportFades() { return { fadeIn: expPrefs.fadeIn, fadeOut: expPrefs.fadeOut }; },
   });
@@ -1166,7 +1167,7 @@ if (expPrefs.v !== 2) { expPrefs.applyFx = true; expPrefs.v = 2; localStorage.se
 
 // Wohin mit dem Ergebnis? Auswahl für beide Export-Dialoge (Ton und Video)
 const exportTarget = {
-  html: () => `<div class="col" style="gap:8px"><label class="field">Speichern<select data-target>
+  html: (video = false) => `<div class="col" ${video ? 'data-video' : ''} style="gap:8px"><label class="field">Speichern<select data-target>
       <option value="server" ${expPrefs.download ? '' : 'selected'}>Auf dem Server, im Exportordner</option>
       <option value="download" ${expPrefs.download ? 'selected' : ''}>Auf diesem Computer, als Download</option></select></label>
     <div class="hint" data-where></div></div>`,
@@ -1175,7 +1176,8 @@ const exportTarget = {
     const show = () => {
       const dl = sel.value === 'download', bad = !dl && exportDirError;
       out.style.cssText = bad ? 'border-color:#7a2a35;color:#ffb3bd' : '';
-      if (dl) out.textContent = 'Der Download startet von selbst, sobald alles fertig ist. Im Exportordner landet nichts. Der Server hebt die Datei noch einen Tag auf, falls der Download abbricht.';
+      if (dl && $('[data-video]', m)) out.textContent = 'Das Video entsteht auf diesem Computer, der Server liefert nur den Ton. Der Download startet von selbst, sobald alles fertig ist.' + (edl.markers?.some(m => m.chapter) ? ' Kapitelmarken stehen nur in Videos aus dem Exportordner.' : '');
+      else if (dl) out.textContent = 'Der Download startet von selbst, sobald alles fertig ist. Im Exportordner landet nichts. Der Server hebt die Datei noch einen Tag auf, falls der Download abbricht.';
       else if (bad) out.textContent = `⚠️ Exportordner nicht beschreibbar (${exportDirError}). Der Export wird nur in AppData gespeichert.`;
       else out.innerHTML = `<span>📁 Wird gespeichert in</span> <b translate="no">${esc(exportDir || '')}</b> <span>(Unterordner je Aufnahme)</span>`;
     };
@@ -1228,8 +1230,9 @@ function openExport() {
     showExportRunning(m);
   };
 }
+const postExport = extra => api(`/api/sessions/${sid}/export`, { method: 'POST', body: { ...expPrefs, bypassFx: !expPrefs.applyFx, ...extra } });
 async function startExport(extra = {}) {
-  await api(`/api/sessions/${sid}/export`, { method: 'POST', body: { ...expPrefs, bypassFx: !expPrefs.applyFx, ...extra } });
+  await postExport(extra);
   expJob = { state: 'running', progress: 0, step: 'Vorbereiten …' };
   updateExportUi();
   pollExport();
@@ -1281,6 +1284,7 @@ async function pollExport(initial = false) {
   clearTimeout(expTimer);
   const j = await api(`/api/sessions/${sid}/export`).catch(() => null);
   if (!j) { expTimer = setTimeout(pollExport, 2000); return; }
+  if (j.sound) return; // Ton für ein Video, darum kümmert sich editor-video.js
   if (initial && j.state !== 'running') return; // beim Laden: nur laufende Exporte anzeigen
   expJob = j; j.polledAt = Date.now();
   updateExportUi();

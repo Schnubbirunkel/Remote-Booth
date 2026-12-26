@@ -164,12 +164,13 @@ function create({ store, audio, send, readBody, readJson, sendFile, safeName, is
   // Ton dazu. Gearbeitet wird mit der Bearbeitung vom Start, weitere Schnitte währenddessen stören also nicht.
   const renders = new Map(); // Aufnahme → { id, file, edl, seq, bytes }
   const renderFile = (s, name) => path.join(store.sessionDir(s.id), name);
+  const soundName = name => name.replace('.part.mp4', '.m4a');
   function dropRender(s) {
     const r = renders.get(s.id);
     renders.delete(s.id);
     const name = r?.name || s.renderFile;
     if (!name) return;
-    fs.rmSync(renderFile(s, name), { force: true });
+    for (const f of [name, soundName(name)]) fs.rmSync(renderFile(s, f), { force: true });
     delete s.renderFile;
     store.saveSession(s);
   }
@@ -192,6 +193,7 @@ function create({ store, audio, send, readBody, readJson, sendFile, safeName, is
     if (p[4] === 'chunk' && m === 'POST') {
       const seq = parseInt(url.searchParams.get('seq'), 10);
       const data = await readBody(req);
+      await r.writing; // eine Wiederholung kann eintreffen, während der erste Versuch noch schreibt
       if (seq < r.seq) return send(res, 200, { next: r.seq }); // Wiederholung nach verlorener Antwort
       if (seq !== r.seq) return send(res, 409, { error: 'Video-Export: Teil fehlt' });
       let free = Infinity;
@@ -199,14 +201,19 @@ function create({ store, audio, send, readBody, readJson, sendFile, safeName, is
       if (free < MIN_FREE) return send(res, 507, { error: 'Zu wenig Speicherplatz auf dem Server für Video' });
       const f = renderFile(s, r.name);
       if (fs.statSync(f).size !== r.bytes) fs.truncateSync(f, r.bytes);
-      fs.appendFileSync(f, data);
-      r.bytes += data.length; r.seq++;
+      // Nicht blockierend: Auf langsamen Platten stünde sonst der ganze Server still
+      const write = fs.promises.appendFile(f, data).then(() => { r.bytes += data.length; r.seq++; });
+      r.writing = write.catch(() => {});
+      await write;
       return send(res, 200, { next: r.seq });
     }
+    // Nur der Ton, wenn das Video auf dem Rechner am Schnittplatz fertiggestellt wird
+    if (p[4] === 'sound' && m === 'GET') return sendFile(req, res, renderFile(s, soundName(r.name)));
     if (!p[4] && m === 'DELETE') { dropRender(s); return send(res, 200, { ok: true }); }
     return send(res, 404, { error: 'Unbekannter Endpunkt' });
   }
-  const getRender = (s, id) => { const r = renders.get(s.id); return r && r.id === id && r.bytes ? { file: renderFile(s, r.name), edl: r.edl } : null; };
+  const getRender = (s, id, sound = false) => { const r = renders.get(s.id); return r && r.id === id && (r.bytes || sound) ? { file: renderFile(s, r.name), edl: r.edl, sound: sound ? renderFile(s, soundName(r.name)) : null } : null; };
+  const soundOnly = (mix, out, job) => audio.runFf(['-hide_banner', '-loglevel', 'error', '-y', '-i', mix, '-map', '0:a:0', '-c:a', 'aac', '-b:a', '192k', '-f', 'mp4', out], job);
   // Bild (unverändert) und fertigen Mix samt Kapiteln in eine Datei
   const muxRender = (file, mix, out, job) => audio.runFf(['-hide_banner', '-loglevel', 'error', '-y', '-i', file, '-i', mix,
     '-map', '0:v:0', '-map', '1:a:0', '-map_metadata', '1', '-map_chapters', '1', '-c:v', 'copy', '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', '-f', 'mp4', out], job);
@@ -263,7 +270,7 @@ function create({ store, audio, send, readBody, readJson, sendFile, safeName, is
   const checkAll = () => { for (const s of store.sessions.values()) check(s); };
   setTimeout(() => { for (const s of store.sessions.values()) if (s.renderFile && !renders.has(s.id)) try { dropRender(s); } catch { /* Ordner nicht erreichbar */ } checkAll(); }, 5000);
   setInterval(checkAll, 10 * 60000);
-  return { upload, admin, check, media, render, getRender, dropRender, muxRender };
+  return { upload, admin, check, media, render, getRender, dropRender, muxRender, soundOnly };
 }
 
 module.exports = { create, roomVideo };

@@ -555,6 +555,11 @@ async function runExportV2(s, opts, job, { useExt, folder, outDir, dir, picture 
     try { await embedChapters(mix.path, { edl }, all.totalDur); if (useExt) openUp(mix.path, false); mix.size = fs.statSync(mix.path).size; }
     catch (e) { console.warn('Chapters could not be written:', e.message); }
   }
+  if (picture?.sound) {
+    try { await video.soundOnly(mix.path, picture.sound, job); } finally { fs.rmSync(mix.path, { force: true }); }
+    job.state = 'done'; job.progress = 1; job.step = 'Fertig'; job.results = []; job.endedAt = Date.now();
+    return;
+  }
   if (picture) {
     job.step = 'Bild und Ton werden zusammengefügt';
     const name = `${slug}-video.mp4`, out = path.join(outDir, name);
@@ -588,7 +593,7 @@ setTimeout(dropTempExports, 10000);
 setInterval(dropTempExports, 30 * 60000);
 
 async function runExport(s, opts, picture = null) {
-  const job = { state: 'running', progress: 0, step: 'Vorbereiten …', error: null, startedAt: Date.now() };
+  const job = { state: 'running', progress: 0, step: 'Vorbereiten …', error: null, startedAt: Date.now(), ...(picture?.sound ? { sound: String(opts.video) } : {}) };
   jobs.set(s.id, job);
   try {
     const dir = store.sessionDir(s.id);
@@ -1265,9 +1270,9 @@ async function api(req, res, url) {
         if (jobs.get(s.id)?.state === 'running') return send(res, 409, { error: 'Export läuft bereits' });
         const opts = await readJson(req);
         // Video-Export: Bild kommt fertig aus dem Browser, hier entsteht nur der passende Ton dazu
-        const picture = opts.video ? video.getRender(s, String(opts.video)) : null;
+        const picture = opts.video ? video.getRender(s, String(opts.video), !!opts.sound) : null;
         if (opts.video && !picture) return send(res, 404, { error: 'Video-Export wurde abgebrochen oder neu gestartet' });
-        runExport(s, opts, picture).finally(() => { if (picture) try { video.dropRender(s); } catch { /* Ordner nicht erreichbar */ } });
+        runExport(s, opts, picture).finally(() => { if (picture && !picture.sound) try { video.dropRender(s); } catch { /* Ordner nicht erreichbar */ } });
         return send(res, 200, { ok: true });
       }
       if (m === 'GET') {

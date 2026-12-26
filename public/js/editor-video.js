@@ -557,6 +557,7 @@ export function setupVideo(ed) {
   function openExport() {
     if (dirty) refresh();
     if (!cams.length) return;
+    if (!window.isSecureContext) return toast(tr_('Ohne HTTPS schaltet der Browser den Video-Encoder ab. Öffne den Editor über die HTTPS-Adresse.'), { error: true, ms: 10000 });
     if (!window.VideoEncoder || !window.OffscreenCanvas) return toast(tr_('Dieser Browser kann kein Video exportieren. Nimm einen aktuellen Chrome, Edge oder Brave.'), { error: true, ms: 8000 });
     const best = Math.max(...cams.flatMap(c => c.videos.map(v => Math.min(v.width, v.height) || 720)));
     const sizes = [720, 1080, 2160].filter(h => h === 720 || h <= best * 1.01);
@@ -567,7 +568,7 @@ export function setupVideo(ed) {
         <label class="field grow">Qualität<select data-k="q"><option value="std" ${opt.q !== 'high' ? 'selected' : ''}>Standard</option><option value="high" ${opt.q === 'high' ? 'selected' : ''}>Hoch</option></select></label>
       </div>
       <div class="muted" data-size></div>
-      ${ed.exportTarget.html()}
+      ${ed.exportTarget.html(true)}
       <div class="hint">Dein Rechner rendert das Bild, der Server ergänzt den Ton mit den Einstellungen aus „Exportieren“. Lass diesen Tab so lange offen, weiterschneiden kannst du trotzdem.</div>
       <div class="col hidden" data-prog style="gap:6px"><div class="row"><span data-step class="grow muted"></span><span data-pct class="mono"></span></div><div class="progress"><i></i></div><div class="muted" data-speed style="font-size:12.5px"></div></div>
       <div class="row" style="justify-content:flex-end;gap:8px"><button class="btn danger hidden" data-cancel>Abbrechen</button><button class="btn" data-x>Schließen</button><button class="btn primary" data-go>${icon.download}Export starten</button></div>
@@ -595,23 +596,37 @@ export function setupVideo(ed) {
       plan.inserts = layerInserts(edl, resolveInserts(edl, ed.session.media), plan.cams, plan.talk);
       plan.fades = buildFades(edl, ed.sources, total, ed.exportFades, plan.inserts); // samt Ein-/Ausblenden aus den Ton-Einstellungen
       plan.shots = buildShots(edl, plan.cams, ed.sources, total).shots.map(({ a, b, view }) => ({ a, b, view }));
+      const local = ed.download && await localSpace((plan.bitrate + 192e3) / 8 * total) ? `rb-export-${Date.now()}` : null;
       const { id } = await api(`/api/sessions/${sid}/render`, { method: 'POST', body: { edl } });
       j.id = id;
       if (j.cancelled) throw new Error('cancelled');
-      await new Promise((resolve, reject) => {
+      const file = await new Promise((resolve, reject) => {
         j.reject = reject;
         const w = j.worker = new Worker('/js/video-export-worker.js', { type: 'module' });
         w.onerror = e => reject(new Error(e.message || 'Worker'));
         w.onmessage = ({ data: d }) => {
           if (d.type === 'start') { j.at = performance.now(); j.step = d.hw ? 'Bild wird gerendert (Hardware)' : 'Bild wird gerendert (Prozessor)'; }
-          else if (d.type === 'progress') Object.assign(j, { p: Math.min(1, d.p), speed: d.p * total * 1000 / (performance.now() - j.at), uploading: d.uploading, helpers: d.helpers, spent: d.spent });
-          else if (d.type === 'done') resolve();
+          else if (d.type === 'progress') Object.assign(j, { p: Math.min(1, d.p), speed: recent(j, Math.min(1, d.p) * total), uploading: d.uploading, helpers: d.helpers, spent: d.spent });
+          else if (d.type === 'mux') { j.p = 1; j.step = 'Ton wird dazugefügt'; }
+          else if (d.type === 'done') resolve(d.file);
           else if (d.type === 'error') reject(new Error(d.message));
           showJob();
         };
-        w.postMessage({ ...plan, base: `/api/sessions/${sid}/`, uploadUrl: `/api/sessions/${sid}/render/${id}` });
+        if (local) soundFor(j, id).then(url => w.postMessage({ type: 'sound', url }), reject);
+        w.postMessage({ ...plan, local, base: `/api/sessions/${sid}/`, uploadUrl: `/api/sessions/${sid}/render/${id}` });
       });
       j.worker.terminate(); j.worker = null;
+      if (local) {
+        const a = document.createElement('a'), url = URL.createObjectURL(file);
+        a.href = url; a.download = `${(ed.session.name || 'Video').replace(/[\\/:*?"<>|]+/g, ' ').trim()}.mp4`;
+        document.body.append(a); a.click(); a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 3600e3);
+        api(`/api/sessions/${sid}/render/${id}`, { method: 'DELETE' }).catch(() => {});
+        toast(tr_('Export fertig – der Download startet.'), { ms: 8000 });
+        job = null; showJob();
+        dlg?.close();
+        return;
+      }
       j.p = 1; j.step = 'Ton wird gemischt'; showJob();
       // Läuft gerade noch ein Ton-Export, danach anhängen
       for (;;) {
@@ -629,14 +644,47 @@ export function setupVideo(ed) {
       else toast(tr_('Export fehlgeschlagen: ' + e.message), { error: true, ms: 10000 });
     }
   }
+  // Reicht der private Speicher des Browsers für Bild und fertiges Video? Sonst läuft der Download über den Server.
+  // Dateien früherer Exporte werden dabei aufgeräumt, sobald deren Download sicher vorbei ist.
+  async function localSpace(bytes) {
+    try {
+      const dir = await navigator.storage.getDirectory();
+      for await (const name of dir.keys()) if (/^rb-export-\d+/.test(name) && Date.now() - parseInt(name.slice(10), 10) > 3600e3) await dir.removeEntry(name).catch(() => {});
+      const { quota = 0, usage = 0 } = await navigator.storage.estimate();
+      return quota - usage > bytes * 2.3 + 50e6;
+    } catch { return false; }
+  }
+  // Der Server mischt den Ton, während hier schon das Bild rendert
+  async function soundFor(j, id) {
+    const wait = ms => new Promise(r => setTimeout(r, ms));
+    for (;;) {
+      if (j.cancelled) throw new Error('cancelled');
+      try { await ed.postExport({ singleTracks: false, video: id, sound: true, download: true }); break; } catch (e) { if (e.status !== 409) throw e; await wait(3000); }
+    }
+    for (;;) {
+      await wait(1500);
+      if (j.cancelled) { api(`/api/sessions/${sid}/export`, { method: 'DELETE' }).catch(() => {}); throw new Error('cancelled'); }
+      const s = await api(`/api/sessions/${sid}/export`).catch(() => null);
+      if (!s) continue;
+      if (s.sound !== id || s.state === 'done') return `/api/sessions/${sid}/render/${id}/sound`;
+      if (s.state !== 'running') throw new Error(s.error || s.step);
+    }
+  }
   async function cancel() {
     if (!job || !await confirmDialog('Video-Export abbrechen?', { ok: 'Export abbrechen', cancel: 'Weiter exportieren', danger: true }) || !job) return;
     job.cancelled = true;
     job.reject?.(new Error('cancelled'));
   }
+  // Tempo der letzten 20 Sekunden statt des Mittelwerts seit dem Start
+  function recent(j, done) {
+    const now = performance.now(), h = j.seen = j.seen || [{ t: j.at, done: 0 }];
+    if (now - h[h.length - 1].t > 500) h.push({ t: now, done });
+    while (h.length > 2 && now - h[1].t > 20000) h.shift();
+    return (done - h[0].done) * 1000 / Math.max(1, now - h[0].t);
+  }
   // Was kostet gerade die meiste Zeit?
   function slow({ uploading, spent: s }) {
-    if (uploading > 0.7) return tr_('wartet überwiegend auf den Upload zum Server');
+    if (uploading > 0.3) return tr_('wartet überwiegend auf den Upload zum Server');
     const all = s ? s.read + s.draw + s.encode : 0;
     if (!all) return '';
     return tr_(s.read > all / 2 ? 'am längsten dauert das Lesen der Aufnahmen' : s.encode > all / 2 ? 'am längsten dauert das Encodieren' : '');

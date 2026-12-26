@@ -4,7 +4,7 @@
 // Ein einzelner Durchlauf nutzt nur wenige Kerne. Deshalb verteilt dieser Worker Abschnitte auf mehrere Helfer (dieselbe Datei,
 // Nachricht „init“). Jeder Abschnitt beginnt mit einem Schlüsselbild, die fertigen Pakete werden in Reihenfolge angehängt.
 // Wie viele Helfer sich lohnen, wird gemessen: Manche Browser (z. B. Brave) nennen aus Datenschutzgründen eine falsche Kernzahl.
-import { Input, UrlSource, MP4, QTFF, WEBM, MATROSKA, VideoSampleSink, Output, StreamTarget, Mp4OutputFormat, EncodedVideoPacketSource, EncodedPacket } from '/vendor/mediabunny.js';
+import { Input, CustomSource, BlobSource, EncodedPacketSink, EncodedAudioPacketSource, MP4, QTFF, WEBM, MATROSKA, VideoSampleSink, Output, StreamTarget, Mp4OutputFormat, EncodedVideoPacketSource, EncodedPacket } from '/vendor/mediabunny.js';
 import { sceneAt, sceneFiles, fadeLevel, compose, fills, coverRect } from './video-core.js';
 
 const PART = 6 * 1024 * 1024;
@@ -13,11 +13,78 @@ const KEY_S = 2, MAX_SEG = 16; // Schlüsselbild-Abstand und Abschnittslänge in
 
 let helper = null;
 onmessage = async ({ data: d }) => {
+  if (d.type === 'data') { const r = reads.get(d.id); reads.delete(d.id); if (d.error) r.no(new Error(d.error)); else r.ok(d.reply); return; }
+  if (d.type === 'sound') { soundReady(d.url); return; }
   try {
     if (d.type === 'init') { helper = await createHelper(d.plan, d.config); postMessage({ type: 'ready', avcC: helper.avcC }); }
     else if (d.type === 'segment') { const { packets, spent } = await helper.segment(d.from, d.to); postMessage({ type: 'segment', n: d.n, packets, spent }, packets.map(p => p.data.buffer)); }
-    else { await render(d); postMessage({ type: 'done' }); }
+    else { const file = await render(d); postMessage({ type: 'done', file }); }
   } catch (e) { postMessage({ type: 'error', message: String(e?.message || e) }); }
+};
+
+// ---------- Aufnahmen lesen ----------
+// Der Browser erlaubt nur wenige Verbindungen zum Server. Lüden alle Helfer selbst, stünde der Upload in der Schlange und
+// vieles käme mehrfach über die Leitung. Deshalb lädt nur die Leitung, in Blöcken und mit gemeinsamem Zwischenspeicher.
+const BLOCK = 2 * 1024 * 1024, BLOCKS = 96, LANES = 3;
+const sizes = new Map(), blocks = new Map(), queue = [];
+let loading = 0;
+const pause = ms => new Promise(r => setTimeout(r, ms));
+async function fetchRange(url, start, end) {
+  for (let n = 0; ; n++) {
+    let r = null;
+    try {
+      r = await fetch(url, { headers: { Range: `bytes=${start}-${end - 1}` } });
+      if (r.status === 206) { sizes.set(url, +r.headers.get('Content-Range').split('/')[1]); return await r.arrayBuffer(); }
+    } catch { r = null; /* Verbindung weg → erneut */ }
+    if ((r && r.status < 500) || n >= 6) throw new Error('Aufnahme konnte nicht geladen werden');
+    await pause(Math.min(15000, 1000 * 2 ** n));
+  }
+}
+function pump() {
+  while (loading < LANES && queue.length) {
+    const { url, i, ok, no } = queue.shift();
+    loading++;
+    fetchRange(url, i * BLOCK, Math.min((i + 1) * BLOCK, sizes.get(url) ?? Infinity)).then(ok, no).finally(() => { loading--; pump(); });
+  }
+}
+function block(url, i) {
+  const key = `${i} ${url}`;
+  let b = blocks.get(key);
+  if (b) blocks.delete(key); // zuletzt Benutztes nach hinten
+  else {
+    b = new Promise((ok, no) => queue.push({ url, i, ok, no }));
+    b.catch(() => blocks.delete(key));
+    pump();
+  }
+  blocks.set(key, b);
+  if (blocks.size > BLOCKS) blocks.delete(blocks.keys().next().value);
+  return b;
+}
+async function sizeOf(url) {
+  if (!sizes.has(url)) await block(url, 0);
+  return sizes.get(url);
+}
+async function readBytes(url, start, end) {
+  const out = new Uint8Array(end - start), first = Math.floor(start / BLOCK), last = Math.floor((end - 1) / BLOCK);
+  const parts = await Promise.all(Array.from({ length: last - first + 1 }, (_, k) => block(url, first + k)));
+  parts.forEach((b, k) => {
+    const at = (first + k) * BLOCK, a = Math.max(start, at), z = Math.min(end, at + b.byteLength);
+    out.set(new Uint8Array(b, a - at, z - a), a - start);
+  });
+  if ((last + 1) * BLOCK < sizes.get(url) && queue.length < LANES) block(url, last + 1).catch(() => {}); // schon einmal das Nächste holen
+  return out;
+}
+// Helfer fragen die Leitung
+const reads = new Map();
+let readId = 0;
+const ask = m => new Promise((ok, no) => { const id = ++readId; reads.set(id, { ok, no }); postMessage({ type: 'read', id, ...m }); });
+const open = (path, local) => {
+  const url = new URL(path, location.origin).href;
+  return new Input({ formats: [MP4, QTFF, WEBM, MATROSKA], source: new CustomSource({
+    getSize: () => (local ? sizeOf(url) : ask({ url })),
+    read: (start, end) => (local ? readBytes(url, start, end) : ask({ url, start, end })),
+    maxCacheSize: 32 * 1024 * 1024, prefetchProfile: 'network',
+  }) });
 };
 
 // ---------- Leitung: Abschnitte verteilen, Ergebnis schreiben ----------
@@ -40,7 +107,7 @@ async function pickColor(plan) {
   const cam = plan.cams.find(c => c.key === view) || plan.cams[0];
   if (!cam || !(secs > plan.total * 0.15)) return null;
   try {
-    const input = new Input({ formats: [MP4, QTFF, WEBM, MATROSKA], source: new UrlSource(new URL(`${plan.base}videos/${cam.videos[0].id}/file`, location.origin).href) });
+    const input = open(`${plan.base}videos/${cam.videos[0].id}/file`, true);
     const track = await input.getPrimaryVideoTrack();
     const sample = await new VideoSampleSink(track, { hardwareAcceleration: 'prefer-software' }).getSample(await track.getFirstTimestamp());
     const f = sample.toVideoFrame(), color = f.colorSpace.toJSON();
@@ -87,7 +154,7 @@ async function render(plan) {
 
   const segS = Math.max(KEY_S, Math.min(MAX_SEG, Math.floor(total / helpers.length / 3 / KEY_S) * KEY_S)), step = Math.round(segS * fps);
   const segs = Math.ceil(frames / step);
-  const up = uploader(uploadUrl), t0 = performance.now();
+  const up = plan.local ? await localFile(plan.local + '-bild') : uploader(uploadUrl), t0 = performance.now();
   const output = new Output({ format: new Mp4OutputFormat({ fastStart: 'fragmented', minimumFragmentDuration: 2 }), target: new StreamTarget(up.stream) });
   const track = new EncodedVideoPacketSource('avc');
   output.addVideoTrack(track, { frameRate: fps });
@@ -97,9 +164,9 @@ async function render(plan) {
   const ready = new Map();
   let next = 0, written = 0, wake = null, failed = null;
   const partial = helpers.map(() => 0), spent = { read: 0, draw: 0, encode: 0 };
-  let encoded = 0; // fertige Bilder aller Helfer
+  let encoded = 0, idle = 0; // fertige Bilder aller Helfer, Wartezeit auf das Schreiben
   const progress = () => postMessage({ type: 'progress', p: (written * step + (ready.size * step + partial.reduce((a, b) => a + b, 0)) / 2) / frames, // halb gerendert, halb hochgeladen
-    uploading: up.busyMs() / (performance.now() - t0 + 1), // Anteil der Zeit, in der auf den Upload gewartet wird
+    uploading: idle / helpers.length / (performance.now() - t0 + 1), // Anteil der Zeit, in der Helfer auf den Upload warten
     helpers: helpers.length, spent });
   const timer = setInterval(progress, 1000);
   const signal = () => { wake?.(); wake = null; };
@@ -107,7 +174,7 @@ async function render(plan) {
   const run = async (h, k) => {
     while (next < segs && !failed) {
       // Nicht beliebig weit vorauslaufen, die fertigen Abschnitte liegen im Arbeitsspeicher
-      if (next > written + helpers.length + 1) { await new Promise(r => waiters.push(r)); continue; }
+      if (next > written + helpers.length + 1) { const t = performance.now(); await new Promise(r => waiters.push(r)); idle += performance.now() - t; continue; }
       const n = next++;
       const to = Math.min(frames, (n + 1) * step);
       const { packets, spent: ms } = await h.run(n, n * step, to, done => { partial[k] = done; progress(); });
@@ -125,7 +192,7 @@ async function render(plan) {
     const measure = async () => { const a = count(), t = performance.now(); await new Promise(r => setTimeout(r, PROBE_MS)); return (count() - a) / (performance.now() - t); };
     await measure(); // Anlauf nicht mitmessen
     let best = await measure();
-    while (helpers.length < most && !failed && next + helpers.length < segs && up.busyMs() / (performance.now() - t0) < 0.6) {
+    while (helpers.length < most && !failed && next + helpers.length < segs && idle / helpers.length / (performance.now() - t0) < 0.2) {
       const h = await startHelper(plan, config);
       if (written >= segs || failed || !same(h.avcC, helpers[0].avcC)) { h.w.terminate(); break; }
       partial.push(0); helpers.push(h);
@@ -150,13 +217,54 @@ async function render(plan) {
   for (const h of helpers) h.w.terminate();
   await output.finalize();
   clearInterval(timer);
+  return plan.local ? withSound(plan, up) : null;
+}
+
+// ---------- Nur zum Herunterladen: Das Video entsteht auf diesem Computer, der Server liefert nur den Ton ----------
+let soundReady;
+const sound = new Promise(r => { soundReady = r; });
+// Datei im privaten Speicher des Browsers (Platte, nicht Arbeitsspeicher)
+async function localFile(name) {
+  const h = await (await navigator.storage.getDirectory()).getFileHandle(name, { create: true }), io = await h.createSyncAccessHandle();
+  io.truncate(0);
+  return { stream: new WritableStream({ write({ data, position }) { io.write(data, { at: position }); }, close() { io.flush(); io.close(); }, abort() { io.close(); } }), file: () => h.getFile() };
+}
+async function withSound(plan, picture) {
+  postMessage({ type: 'mux' });
+  const url = await sound, r = await fetch(new URL(url, location.origin).href);
+  if (!r.ok) throw new Error('Ton konnte nicht geladen werden');
+  const inputs = [await picture.file(), await r.blob()].map(b => new Input({ formats: [MP4], source: new BlobSource(b) }));
+  const vt = await inputs[0].getPrimaryVideoTrack(), at = await inputs[1].getPrimaryAudioTrack();
+  const out = await localFile(plan.local);
+  const output = new Output({ format: new Mp4OutputFormat({ fastStart: false }), target: new StreamTarget(out.stream, { chunked: true }) });
+  const v = new EncodedVideoPacketSource('avc'), a = new EncodedAudioPacketSource('aac');
+  output.addVideoTrack(v, { frameRate: plan.fps });
+  output.addAudioTrack(a);
+  output.setMetadataTags({ title: plan.title });
+  await output.start();
+  const vm = { decoderConfig: await vt.getDecoderConfig() }, am = { decoderConfig: await at.getDecoderConfig() };
+  const vs = new EncodedPacketSink(vt).packets(), as = new EncodedPacketSink(at).packets();
+  let p = (await vs.next()).value, q = (await as.next()).value;
+  while (p || q) {
+    if (p && (!q || p.timestamp <= q.timestamp)) { await v.add(p, vm); p = (await vs.next()).value; if (!p) v.close(); }
+    else { if (q.timestamp >= 0) await a.add(q, am); q = (await as.next()).value; if (!q) a.close(); } // vor 0 liegt nur der Vorlauf des Encoders
+  }
+  await output.finalize();
+  for (const i of inputs) i.dispose();
+  return out.file();
 }
 
 async function startHelper(plan, config) {
   const w = new Worker('/js/video-export-worker.js', { type: 'module' });
   let ok, no, onProgress = null;
   const wait = () => new Promise((a, b) => { ok = a; no = b; });
-  w.onmessage = ({ data: d }) => { if (d.type === 'error') no(new Error(d.message)); else if (d.type === 'frame') onProgress?.(d.done); else ok(d); };
+  w.onmessage = ({ data: d }) => { if (d.type === 'error') no(new Error(d.message)); else if (d.type === 'frame') onProgress?.(d.done); else if (d.type === 'read') serve(d); else ok(d); };
+  const serve = async ({ id, url, start, end }) => {
+    try {
+      const reply = start == null ? await sizeOf(url) : await readBytes(url, start, end);
+      w.postMessage({ type: 'data', id, reply }, reply.buffer ? [reply.buffer] : []);
+    } catch (e) { w.postMessage({ type: 'data', id, error: String(e?.message || e) }); }
+  };
   w.onerror = e => no(new Error(e.message || 'Worker'));
   let p = wait();
   w.postMessage({ type: 'init', plan, config });
@@ -173,7 +281,7 @@ async function createHelper(plan, config) {
   // Dateien erst öffnen, wenn sie gebraucht werden
   async function sink(key) {
     if (sinks.has(key)) return sinks.get(key);
-    const input = new Input({ formats: [MP4, QTFF, WEBM, MATROSKA], source: new UrlSource(new URL(base + files.get(key).path, location.origin).href) });
+    const input = open(base + files.get(key).path, false);
     const track = await input.getPrimaryVideoTrack();
     if (!track) throw new Error('Video nicht lesbar');
     if (!await track.canDecode()) throw new Error('Dieser Browser kann die Aufnahme nicht dekodieren');
@@ -294,11 +402,11 @@ async function createHelper(plan, config) {
 
 // Das MP4 entsteht streng von vorn nach hinten (fragmentiert), der Server hängt nur an
 function uploader(url) {
-  let parts = [], size = 0, seq = 0, pos = 0, busy = 0, since = 0;
+  let parts = [], size = 0, seq = 0, pos = 0;
   const flush = async () => {
     if (!size) return;
     const body = new Blob(parts);
-    parts = []; size = 0; since = performance.now();
+    parts = []; size = 0;
     for (let n = 0; ; n++) {
       let r = null;
       try { r = await fetch(`${url}/chunk?seq=${seq}`, { method: 'POST', body }); } catch { /* Verbindung weg → erneut */ }
@@ -306,9 +414,9 @@ function uploader(url) {
       if ((r && r.status < 500) || r?.status === 507 || n >= 8) throw new Error((await r?.json().catch(() => null))?.error || 'Upload fehlgeschlagen');
       await new Promise(res => setTimeout(res, Math.min(15000, 1000 * 2 ** n)));
     }
-    seq++; busy += performance.now() - since; since = 0;
+    seq++;
   };
-  return { busyMs: () => busy + (since ? performance.now() - since : 0), stream: new WritableStream({
+  return { stream: new WritableStream({
     async write({ data, position }) {
       if (position !== pos) throw new Error('Unerwartete Schreibposition');
       pos += data.byteLength;
