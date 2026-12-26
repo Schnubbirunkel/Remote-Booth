@@ -24,7 +24,10 @@ async function start() {
   $('#app').classList.remove('hidden');
   $('#settingsBtn').innerHTML = icon.settings;
   $('#settingsBtn').onclick = () => openSettings();
-  if (!window.isSecureContext) $('#hostInfo').innerHTML = '<span class="badge warn" title="Kamera und Mikrofon funktionieren nur über https oder localhost">Kein HTTPS</span>';
+  if (!window.isSecureContext) {
+    $('#hostInfo').innerHTML = '<a class="badge warn" title="Kamera, Mikrofon und Video-Export funktionieren nur über HTTPS. Der Browser warnt beim ersten Mal vor dem Zertifikat, das ist im Heimnetz in Ordnung.">Zu HTTPS wechseln</a>';
+    $('#hostInfo a').href = `https://${location.host}/`;
+  }
   $('#newRoom').onsubmit = async e => {
     e.preventDefault();
     await api('/api/rooms', { method: 'POST', body: { name: $('#roomName').value.trim() || 'Podcast' } });

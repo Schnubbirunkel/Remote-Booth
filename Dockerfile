@@ -6,7 +6,7 @@ LABEL org.opencontainers.image.title="Remote Booth" \
       org.opencontainers.image.source="https://github.com/Schnubbirunkel/Remote-Booth" \
       org.opencontainers.image.licenses="MIT"
 
-RUN apk add --no-cache ffmpeg tzdata
+RUN apk add --no-cache ffmpeg openssl tzdata
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev && npm cache clean --force

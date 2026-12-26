@@ -5,7 +5,7 @@
 export default {
   exact: {
     // ---------- Home, lobby, studio and editor menus ----------
-    'Kein HTTPS': 'No HTTPS',
+    'Zu HTTPS wechseln': 'Switch to HTTPS',
     // Video im Editor
     'Video: Vorschau, Perspektiven und Export': 'Video: preview, camera angles and export',
     'Perspektive': 'Camera angle',
@@ -29,7 +29,7 @@ export default {
     'Mittel': 'Medium',
     'Groß': 'Large',
     'Eingefügtes im Bild ziehen zum Verschieben, an den Ecken für die Größe.': 'Drag the inserted item in the picture to move it, drag the corners to resize it.',
-    'Ohne HTTPS schaltet der Browser den Video-Encoder ab. Öffne den Editor über die HTTPS-Adresse.': 'Without HTTPS the browser turns the video encoder off. Open the editor through the HTTPS address.',
+    'Ohne HTTPS schaltet der Browser den Video-Encoder ab. Ruf dieselbe Adresse mit https:// statt http:// auf.': 'Without HTTPS the browser turns the video encoder off. Open the same address with https:// instead of http://.',
     'Ton wird dazugefügt': 'Adding the audio',
     'Das Video entsteht auf diesem Computer, der Server liefert nur den Ton. Der Download startet von selbst, sobald alles fertig ist.': 'The video is made on this computer, the server only supplies the audio. The download starts by itself once everything is done.',
     'Das Video entsteht auf diesem Computer, der Server liefert nur den Ton. Der Download startet von selbst, sobald alles fertig ist. Kapitelmarken stehen nur in Videos aus dem Exportordner.': 'The video is made on this computer, the server only supplies the audio. The download starts by itself once everything is done. Chapter marks are only in videos from the export folder.',
@@ -67,7 +67,7 @@ export default {
     'Der Ton des Videos konnte nicht gelesen werden': 'The sound of the video could not be read',
     'Automatik: wer spricht, ist im Bild': 'automatic: whoever speaks is shown',
     'alle gleichzeitig zeigen': 'show everyone at once',
-    'Kamera und Mikrofon funktionieren nur über https oder localhost': 'Camera and microphone only work over https or localhost',
+    'Kamera, Mikrofon und Video-Export funktionieren nur über HTTPS. Der Browser warnt beim ersten Mal vor dem Zertifikat, das ist im Heimnetz in Ordnung.': 'Camera, microphone and video export only work over HTTPS. The browser warns about the certificate the first time, which is fine in your home network.',
     'Name des Raums': 'Room name',
     'Mehr': 'More',
     'Einladen': 'Invite',

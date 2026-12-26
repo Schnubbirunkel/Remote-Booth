@@ -1,13 +1,11 @@
-## Remote Booth 1.12.0
+## Remote Booth 1.13.0
 
-**Docker image:** `ghcr.io/schnubbirunkel/remote-booth:1.12.0` (amd64, arm64)
+**Docker image:** `ghcr.io/schnubbirunkel/remote-booth:1.13.0` (amd64, arm64)
 
-### Schnellerer Video-Export über langsame Leitungen / Faster video export over slow connections
-- **Jede Stelle der Aufnahmen wird möglichst nur einmal geladen**, und der Upload des fertigen Bildes muss nicht mehr hinter den Downloads warten. Das hilft vor allem, wenn du den Editor über das Internet öffnest, zum Beispiel über Cloudflare.
-  **Each part of the recordings is loaded only once where possible**, and the upload of the finished picture no longer queues behind the downloads. This helps most when you open the editor over the internet, for example through Cloudflare.
-- **„Auf diesem Computer, als Download“ lädt das Bild nicht mehr hoch:** Das Video entsteht komplett auf deinem Rechner, der Server liefert nur den Ton. Kapitelmarken stehen nur in Videos aus dem Exportordner. Reicht der Speicher des Browsers nicht, läuft der Export wie bisher über den Server.
-  **"On this computer, as a download" no longer uploads the picture:** the video is finished entirely on your computer, the server only supplies the sound. Chapter marks are only written to videos in the export folder. If the browser's storage is too small, the export runs through the server as before.
-- Die Geschwindigkeit im Dialog zeigt die letzten 20 Sekunden statt des Durchschnitts seit dem Start.
-  The speed in the dialog shows the last 20 seconds instead of the average since the start.
-- Ohne HTTPS sagt der Editor jetzt, warum der Video-Export nicht geht, statt den Browser für ungeeignet zu erklären.
-  Without HTTPS the editor now says why video export is unavailable instead of calling the browser unsuitable.
+### HTTPS im Heimnetz ohne Einrichtung / HTTPS in your home network without setup
+- **`https://<server-ip>:8090` funktioniert jetzt direkt.** Derselbe Port nimmt HTTP und HTTPS an, ein Cloudflare-Tunnel auf `http://…:8090` läuft unverändert weiter. Kamera, Mikrofon und Video-Export gehen damit auch über die lokale Adresse, ohne Umweg über das Internet.
+  **`https://<server-ip>:8090` now works directly.** The same port accepts HTTP and HTTPS, and a Cloudflare tunnel to `http://…:8090` keeps working unchanged. Camera, microphone and video export now also work through the local address, without the detour over the internet.
+- Das Zertifikat ist selbst ausgestellt, deshalb warnt der Browser. „Erweitert“ und „Weiter“ wählen; Chrome und Brave merken sich das etwa eine Woche.
+  The certificate is self-signed, so the browser shows a warning. Choose “Advanced” and “Proceed”; Chrome and Brave remember this for about a week.
+- Wer die Startseite über HTTP öffnet, kommt mit „Zu HTTPS wechseln“ direkt auf die sichere Adresse.
+  If you open the start page over HTTP, “Switch to HTTPS” takes you to the secure address.

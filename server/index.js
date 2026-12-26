@@ -34,6 +34,7 @@ function runWorker(kind, args, job, onProgress) {
 const audio = require('./audio');
 const { Ai } = require('./ai');
 const Video = require('./video');
+const Https = require('./https');
 
 const PORT = parseInt(process.env.PORT || '8080', 10);
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, '..', 'data');
@@ -157,6 +158,8 @@ const adminToken = () => crypto.createHmac('sha256', SECRET).update('admin:' + (
 const checkPassword = pw => (APP_PASSWORD
   ? (() => { const a = Buffer.from(String(pw || '')), b = Buffer.from(APP_PASSWORD); return a.length === b.length && crypto.timingSafeEqual(a, b); })()
   : settings.checkPassword(pw));
+// „Secure“ nur hinter einem HTTPS-Proxy: Beim eingebauten HTTPS teilen sich http:// und https:// dieselbe Adresse,
+// ein Secure-Cookie würde dort die Anmeldung über http:// blockieren.
 const authCookie = req => `ps_auth=${adminToken()}; Path=/; HttpOnly; SameSite=Lax; Max-Age=31536000${req.headers['x-forwarded-proto'] === 'https' ? '; Secure' : ''}`;
 
 function cookies(req) {
@@ -1518,10 +1521,10 @@ setInterval(() => {
   }
 }, 25000);
 
-server.listen(PORT, () => {
+Https.listen(server, PORT, path.join(DATA_DIR, 'tls'), tlsOn => {
   console.log(exportDirUsable() ? `Export folder: ${exportDir()}` : `WARNING – export folder not writable (${exportDirError}). Exports are saved inside the project folder.`);
   libCheckedAt = 0; if (!LIB_REMOTE) console.log(`Media pool: ${LIB_LOCAL}`); else libDir();
   console.log(store.recState.ok || !store.recDir ? `Recordings folder: ${recordingsDir()}` : `WARNING – recordings folder not reachable (${store.recState.why}): ${recordingsDir()}. New recordings go to the app data folder for now.`);
   console.log(`Export: up to ${audio.EXPORT_WORKERS} parallel jobs (${audio.EXPORT_CPU} % of ${audio.CPU_COUNT} threads)`);
-  console.log(`Remote Booth ${APP_VERSION} listening on port ${PORT} (data: ${DATA_DIR})${setupRequired() ? ' – open the web interface to finish setup' : passwordActive() ? ' – password protection on' : ' – no password set'}`);
+  console.log(`Remote Booth ${APP_VERSION} listening on port ${PORT} (${tlsOn ? 'http and https' : 'http'}, data: ${DATA_DIR})${setupRequired() ? ' – open the web interface to finish setup' : passwordActive() ? ' – password protection on' : ' – no password set'}`);
 });

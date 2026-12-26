@@ -557,7 +557,7 @@ export function setupVideo(ed) {
   function openExport() {
     if (dirty) refresh();
     if (!cams.length) return;
-    if (!window.isSecureContext) return toast(tr_('Ohne HTTPS schaltet der Browser den Video-Encoder ab. Öffne den Editor über die HTTPS-Adresse.'), { error: true, ms: 10000 });
+    if (!window.isSecureContext) return toast(tr_('Ohne HTTPS schaltet der Browser den Video-Encoder ab. Ruf dieselbe Adresse mit https:// statt http:// auf.'), { error: true, ms: 10000 });
     if (!window.VideoEncoder || !window.OffscreenCanvas) return toast(tr_('Dieser Browser kann kein Video exportieren. Nimm einen aktuellen Chrome, Edge oder Brave.'), { error: true, ms: 8000 });
     const best = Math.max(...cams.flatMap(c => c.videos.map(v => Math.min(v.width, v.height) || 720)));
     const sizes = [720, 1080, 2160].filter(h => h === 720 || h <= best * 1.01);

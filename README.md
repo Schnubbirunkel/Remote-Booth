@@ -93,7 +93,7 @@ Browsers only allow camera and microphone over **HTTPS** (exception: `localhost`
 - **Tailscale Funnel** (no domain, no port forwarding): set `COMPOSE_PROFILES=tailscale` and `TS_AUTHKEY` in `.env`. You get `https://remote-booth.<tailnet>.ts.net`; guests do not need Tailscale.
 - **Own domain + ports 80/443**: set `DOMAIN` and `COMPOSE_PROFILES=https` – Caddy fetches a Let's Encrypt certificate automatically.
 
-For a quick test in your home network without HTTPS: open `chrome://flags/#unsafely-treat-insecure-origin-as-secure` in Chrome, add `http://<server-ip>:8090` and restart Chrome. Set it to "Enabled" and restart the browser completely (Brave: `brave://flags`). This also applies to the video export, which browsers block without HTTPS.
+**In your home network** HTTPS works without any setup: open `https://<server-ip>:8090`, the same port accepts HTTP and HTTPS. The certificate is self-signed, so the browser shows a warning. Choose “Advanced” and “Proceed”; Chrome and Brave remember this for about a week. Camera, microphone and video export then work. In ZimaOS you can select `https` instead of `http` in the app settings.
 
 **If the call does not connect** (strict corporate firewalls, some mobile networks), a TURN server is needed: either the bundled coturn (`COMPOSE_PROFILES=turn`, set `TURN_URL`, `TURN_SECRET`, `PUBLIC_IP`, forward 3478 UDP/TCP and 49160–49200 UDP) or an external TURN service (`TURN_URL`/`TURN_USER`/`TURN_PASS` or `ICE_SERVERS`). The recording keeps running locally either way.
 
