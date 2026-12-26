@@ -148,10 +148,17 @@ export function layerInserts(edl, inserts, cams, talk) {
     i.lane = i.clip?.lane || null;
     i.z = i.lane ? order.get(i.lane) : -1;
     i.behind = i.lane ? i.z > cam : !!i.ins.back;
+    i.tie = i.ins.sound || i.ins.follow || null;
     // Woran es hängt, bzw. frei Platziertes: jede Musik, die dort gerade läuft
     const clips = i.clip ? [i.clip] : music.filter(c => c.start < i.b && c.start + c.len > i.a);
     delete i.clip;
     const levels = i.levels = [], add = (a, b, v0, v1) => { if (b - a > 0.01) levels.push({ a, b, v0, v1 }); };
+    // Außerhalb des Gesprächs ist unter dem Bild nur Schwarz: Es blendet mit seinem eigenen Ton
+    if (i.tie) for (const c of clips) {
+      const { fi, fo } = clipFades(c), e = c.start + c.len, free = (a, b) => !talk.some(([ts, te]) => ts < b && te > a);
+      if (fi >= MIN_FADE && free(c.start, c.start + fi)) add(c.start, c.start + fi, 0, 1);
+      if (fo >= MIN_FADE && free(e - fo, e)) add(e - fo, e, 1, 0);
+    }
     for (const [ts, te] of talk) {
       if (te <= i.a || ts >= i.b) continue;
       let softIn = false, softOut = false;
@@ -210,7 +217,7 @@ const mediaFile = m => ({ key: 'm' + m.id, path: `media/${m.id}/file`, image: m.
 
 // Was ist zur Schnittzeit t zu sehen? [{ cam, file, t }], leer = Titelbild. Kürzere Videos laufen in Schleife.
 export function sceneAt({ cams, shots, talk, inserts }, t) {
-  const on = inserts.filter(i => t >= i.a - EPS && t < i.b - EPS).map(i => ({ i, alpha: insertLevel(i, t) })).filter(x => x.alpha > 0.002);
+  const on = inserts.filter(i => t >= i.a - EPS && t < i.b - EPS).map(i => ({ i, alpha: insertLevel(i, t) })).filter(x => x.alpha > 0.002 || !inTalk(talk, t)); // ganz ausgeblendet ohne Kamera darunter = Schwarz
   // Eingefügtes mit eigener Größe (box) oder mitten im Übergang liegt über dem Bild, das sonst zu sehen wäre (over)
   const full = on.findLastIndex(({ i, alpha }) => !i.ins.box && alpha > 0.998);
   const base = full < 0 ? camScene({ cams, shots, talk }, t) : [insertScene(on[full].i, t)];
@@ -327,9 +334,12 @@ function clipFades(c) {
 const ramp = (c, t) => Math.max(0, Math.min(1, c.fi ? (t - c.start) / c.fi : 1, c.fo ? (c.start + c.len - t) / c.fo : 1));
 // ends: Ein- und Ausblenden des ganzen Exports in Sekunden. Ergebnis: { dips, gaps } für fadeLevel()
 export function buildFades(edl, sources, total, ends = {}, inserts = []) {
-  const soft = dissolves(inserts);
+  const soft = dissolves(inserts), ties = new Set(inserts.map(i => i.tie).filter(Boolean));
+  // Jeder Fade gilt nur für das eigene Bild. Liegt gerade Eingefügtes darüber, bleibt das vom Fade eines Sprechers unberührt,
+  // und was an einem Ton hängt, richtet sich allein nach diesem (Deckkraft in layerInserts).
+  const covered = (c, a, b) => inserts.some(i => (i.tie || c.rec) && [0.05, 0.5, 0.95].some(k => { const t = a + (b - a) * k; return t >= i.a && t < i.b && !i.ins.box && insertLevel(i, t) > 0.02; }));
   const clips = (edl.clips || []).filter(c => edl.tracks[c.lane] && !edl.tracks[c.lane].mute).map(c => {
-    return { start: c.start, len: c.len, in: c.in, src: c.src, ...clipFades(c) };
+    return { start: c.start, len: c.len, in: c.in, src: c.src, rec: edl.tracks[c.lane].kind === 'rec', ...clipFades(c) };
   }).sort((x, y) => x.start - y.start);
   const audible = (c, a, b) => {
     const s = sources.get(c.src);
@@ -344,7 +354,8 @@ export function buildFades(edl, sources, total, ends = {}, inserts = []) {
     const len = out ? c.fo : c.fi;
     if (len < MIN_FADE) continue;
     const a = out ? c.start + c.len - len : c.start, b = a + len, parts = [c];
-    let bright = soft.some(l => l.a < b && l.b > a);
+    const tied = ties.has(c.src);
+    let bright = (!tied && soft.some(l => l.a < b && l.b > a)) || (!tied && covered(c, a, b));
     if (!bright) for (const o of clips) {
       if (o.start >= b) break;
       if (o.start + o.len <= a) continue;
@@ -355,7 +366,7 @@ export function buildFades(edl, sources, total, ends = {}, inserts = []) {
       if (cross) { bright = true; break; }
       parts.push(o);
     }
-    if (!bright) dips.push({ a, b, out, parts: parts.map(({ start, len, fi, fo }) => ({ start, len, fi, fo })) });
+    if (!bright) dips.push({ a, b, out, tied, parts: parts.map(({ start, len, fi, fo }) => ({ start, len, fi, fo })) });
   }
   if (ends.fadeIn > 0) dips.push({ a: 0, b: ends.fadeIn, parts: [{ start: 0, len: total, fi: ends.fadeIn, fo: 0 }] });
   if (ends.fadeOut > 0) dips.push({ a: Math.max(0, total - ends.fadeOut), b: total, parts: [{ start: 0, len: total, fi: 0, fo: ends.fadeOut }] });
@@ -388,12 +399,12 @@ export function buildFades(edl, sources, total, ends = {}, inserts = []) {
 export function fadeLevel({ fades, inserts }, t) {
   let v = 1;
   for (const d of fades.dips) {
-    if (t < d.a || t > d.b) continue;
+    if (d.tied || t < d.a || t > d.b) continue; // tied: nur für das Schwarz danach und davor (gaps)
     let m = 0;
     for (const c of d.parts) if (t >= c.start - EPS && t <= c.start + c.len + EPS) m = Math.max(m, ramp(c, t));
     v = Math.min(v, m);
   }
-  if (v > 0 && fades.gaps.some(g => t > g.a && t < g.b) && !inserts.some(i => t >= i.a && t < i.b)) v = 0;
+  if (v > 0 && fades.gaps.some(g => t >= g.a - EPS && t < g.b) && !inserts.some(i => t >= i.a && t < i.b)) v = 0;
   return v;
 }
 
@@ -423,7 +434,9 @@ export function compose(g, W, H, frames, title, level = 1) {
 function layout(g, W, H, all, title) {
   g.fillStyle = '#0b0e15';
   g.fillRect(0, 0, W, H);
-  scene(g, W, H, all.filter(f => !f.over), title);
+  const base = all.filter(f => !f.over);
+  if (!base.length && all.some(f => !f.box)) { g.fillStyle = '#000'; g.fillRect(0, 0, W, H); } // blendet aus Schwarz ein oder nach Schwarz aus
+  else scene(g, W, H, base, title);
   for (const { cam, frame, over, box, alpha } of all) if (over) {
     g.globalAlpha = alpha;
     if (frame) {
