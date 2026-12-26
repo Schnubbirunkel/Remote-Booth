@@ -156,8 +156,14 @@ const mediaFile = m => ({ key: 'm' + m.id, path: `media/${m.id}/file`, image: m.
 
 // Was ist zur Schnittzeit t zu sehen? [{ cam, file, t }], leer = Titelbild. Kürzere Videos laufen in Schleife.
 export function sceneAt({ cams, shots, talk, inserts }, t) {
-  const x = inserts.findLast(i => t >= i.a - EPS && t < i.b - EPS);
-  if (x) return [{ cam: { name: x.m.name }, file: mediaFile(x.m), t: x.m.kind === 'image' ? 0 : Math.max(0, x.x + t - x.a) % Math.max(0.1, x.m.duration || Infinity) }];
+  const on = inserts.filter(i => t >= i.a - EPS && t < i.b - EPS);
+  // Eingefügtes mit eigener Größe (box) liegt über dem Bild, das sonst zu sehen wäre
+  const full = on.findLastIndex(i => !i.ins.box);
+  const base = full < 0 ? camScene({ cams, shots, talk }, t) : [insertScene(on[full], t)];
+  return [...base, ...on.slice(full + 1).map(i => ({ ...insertScene(i, t), box: i.ins.box, insert: i }))];
+}
+const insertScene = (x, t) => ({ cam: { name: x.m.name }, file: mediaFile(x.m), t: x.m.kind === 'image' ? 0 : Math.max(0, x.x + t - x.a) % Math.max(0.1, x.m.duration || Infinity) });
+function camScene({ cams, shots, talk }, t) {
   if (!cams.length || !inTalk(talk, t)) return [];
   return camsFor(shotAt(shots, t)?.view, cams).map(cam => {
     const c = camTime(cam, t);
@@ -333,15 +339,38 @@ export function fadeLevel({ fades, inserts }, t) {
   return v;
 }
 
+// ---------- Lage eingefügter Bilder und Videos ----------
+// box = { x, y, s }: Mitte als Anteil von Breite und Höhe, s = Größe (1 = so groß, dass alles ins Bild passt)
+export function boxRect(box, f, W, H) {
+  const k = Math.min(W / f.w, H / f.h) * box.s, w = f.w * k, h = f.h * k;
+  return { x: box.x * W - w / 2, y: box.y * H - h / 2, w, h };
+}
+const ratio = (f, W, H) => { const a = W / f.w, b = H / f.h; return Math.max(a, b) / Math.min(a, b); };
+export const fills = (f, W, H) => ratio(f, W, H) < 1.35;
+// Das ganze Bild, ausgedrückt als box (Ausgangspunkt beim Verschieben)
+export const fullBox = (f, W, H) => ({ x: 0.5, y: 0.5, s: fills(f, W, H) ? ratio(f, W, H) : 1 });
+// Ausschnitt der Quelle, der die Fläche W × H ganz füllt
+export function coverRect(f, W, H) {
+  const k = Math.max(W / f.w, H / f.h), w = W / k, h = H / k;
+  return { x: (f.w - w) / 2, y: (f.h - h) / 2, w, h };
+}
+
 // ---------- Bild zusammensetzen ----------
 // frames: Liste { cam, frame }, frame = { w, h, draw(g, sx, sy, sw, sh, dx, dy, dw, dh) } oder null
 export function compose(g, W, H, frames, title, level = 1) {
   if (level > 0.002) layout(g, W, H, frames, title);
   if (level < 0.998) { g.fillStyle = `rgba(0,0,0,${1 - level})`; g.fillRect(0, 0, W, H); }
 }
-function layout(g, W, H, frames, title) {
+function layout(g, W, H, all, title) {
   g.fillStyle = '#0b0e15';
   g.fillRect(0, 0, W, H);
+  scene(g, W, H, all.filter(f => !f.box), title);
+  for (const { cam, frame, box } of all) if (box) {
+    if (frame) { const r = boxRect(box, frame, W, H); frame.draw(g, 0, 0, frame.w, frame.h, r.x, r.y, r.w, r.h); }
+    else text(g, cam.name, box.x * W, box.y * H, W * 0.3, H * 0.04);
+  }
+}
+function scene(g, W, H, frames, title) {
   const n = frames.length;
   if (!n) { text(g, title, W / 2, H / 2, W * 0.8, H * 0.075); return; }
   const gap = n > 1 ? Math.max(2, Math.round(H / 180)) : 0;
@@ -360,9 +389,9 @@ function tile(g, cam, f, x, y, w, h, single) {
   }
   const kw = w / f.w, kh = h / f.h;
   // Kacheln füllen; allein im Bild nur bei ähnlichem Seitenverhältnis beschneiden (Hochkant-Kameras bleiben ganz sichtbar)
-  if (!single || Math.max(kw, kh) / Math.min(kw, kh) < 1.35) {
-    const k = Math.max(kw, kh), sw = w / k, sh = h / k;
-    f.draw(g, (f.w - sw) / 2, (f.h - sh) / 2, sw, sh, x, y, w, h);
+  if (!single || fills(f, w, h)) {
+    const c = coverRect(f, w, h);
+    f.draw(g, c.x, c.y, c.w, c.h, x, y, w, h);
   } else {
     const k = Math.min(kw, kh);
     f.draw(g, 0, 0, f.w, f.h, x + (w - f.w * k) / 2, y + (h - f.h * k) / 2, f.w * k, f.h * k);

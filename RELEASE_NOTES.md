@@ -1,9 +1,17 @@
-## Remote Booth 1.9.0
+## Remote Booth 1.10.0
 
-**Docker image:** `ghcr.io/schnubbirunkel/remote-booth:1.9.0` (amd64, arm64)
+**Docker image:** `ghcr.io/schnubbirunkel/remote-booth:1.10.0` (amd64, arm64)
 
-### Countdown vor der Aufnahme / Countdown before recording
-- **Nach dem Klick auf „Aufnehmen“ läuft bei allen im Raum ein Countdown von 3 Sekunden**, erst dann startet die Aufnahme. Der Countdown selbst ist nicht in der Aufnahme.
-  **After clicking “Record”, everyone in the room sees a 3-second countdown**, only then does the recording start. The countdown itself is not part of the recording.
-- **Während des Countdowns wird der Aufnahmeknopf zu „Abbrechen“**, bei allen im Raum. Ein Abbruch hinterlässt keine leere Aufnahme.
-  **During the countdown the record button turns into “Cancel”** for everyone in the room. Cancelling leaves no empty recording behind.
+### Video im Editor / Video in the editor
+- **Das Videobild hat drei feste Größen: Klein, Mittel, Groß.** Zeitachse und Spuren bleiben immer sichtbar.
+  **The video picture has three fixed sizes: small, medium, large.** Timeline and tracks always stay visible.
+- **Eingefügte Bilder und Videos lassen sich im Bild verschieben und in der Größe ändern.** Im Bild ziehen zum Verschieben, an den Ecken für die Größe. Dahinter läuft die Kamera weiter. Vorschau und Export stimmen überein.
+  **Inserted pictures and videos can be moved and resized in the picture.** Drag to move, drag the corners to resize. The camera keeps running behind them. Preview and export match.
+- Ohne brauchbares Video in der Aufnahme bleibt das Videofenster ganz weg.
+  Without a usable video in the recording, the video window does not appear at all.
+
+### Export
+- **Speicherort wählbar: im Exportordner auf dem Server oder als Download auf diesem Computer.** Gilt für Ton und Video.
+  **Choose where to save: in the export folder on the server or as a download on this computer.** Works for audio and video.
+- **Video rendert schneller**, wenn der Prozessor encodiert: Einzelne Kameras gehen ohne Umweg in den Encoder, und die Zahl paralleler Abschnitte richtet sich nach gemessener Leistung statt nach der Kernzahl, die der Browser nennt. Der Dialog zeigt, was gerade am längsten dauert.
+  **Video renders faster** when the processor encodes: single cameras go straight into the encoder, and the number of parallel sections follows measured speed instead of the core count the browser reports. The dialog shows what currently takes the longest.

@@ -2,12 +2,13 @@
 // Der Ton-Schnitt weiß davon nichts: Das Bild wird immer aus den Ton-Clips abgeleitet (siehe video-core.js).
 import { $, $$, esc, api, toast, fmtTime, fmtBytes, modal, confirmDialog, icon } from './common.js';
 import { t as tr_ } from './i18n.js';
-import { buildCams, talkRanges, inTalk, anchorAt, insertAnchors, resolveInserts, buildShots, shotAt, sceneAt, buildFades, fadeLevel, compose } from './video-core.js';
+import { buildCams, talkRanges, inTalk, anchorAt, insertAnchors, resolveInserts, buildShots, shotAt, sceneAt, buildFades, fadeLevel, compose, boxRect, fullBox } from './video-core.js';
 
 const FPS = 30;
 const RATE = { std: 6e6, high: 12e6 }; // bei 1080p
 const AUTO = '#8b93a7', GRID = '#4cc9f0', INSERT = '#ffb547';
 const IMAGES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'image/avif'];
+const SIZES = [['s', 'Klein'], ['m', 'Mittel'], ['l', 'Groß']];
 const newId = () => 'v' + Math.random().toString(36).slice(2, 10);
 
 export function setupVideo(ed) {
@@ -19,7 +20,7 @@ export function setupVideo(ed) {
   row.className = 'vid hidden'; row.id = 'vidRow';
   row.innerHTML = `<canvas id="vidCv"></canvas>
     <div class="vid-side">
-      <div class="vid-h"><b>Perspektive</b> <span class="muted" id="vidScope"></span></div>
+      <div class="vid-h"><span class="grow"><b>Perspektive</b> <span class="muted" id="vidScope"></span></span><div class="seg" id="vidSize" role="group" aria-label="Bildgröße">${SIZES.map(([k, n]) => `<button data-size="${k}" title="Größe des Videobilds">${n}</button>`).join('')}</div></div>
       <div class="vid-views" id="vidViews"></div>
       <div class="muted vid-note" id="vidNote"></div>
       <div class="grow"></div>
@@ -33,10 +34,11 @@ export function setupVideo(ed) {
   strip.addEventListener('wheel', ed.onWheel, { passive: false });
   const cv = $('#vidCv'), g = cv.getContext('2d', { alpha: false }), sc = $('#camCv');
 
-  let open = false, dirty = true, cams = [], shots = [], segs = [], talk = [], inserts = [], fades = { dips: [], gaps: [] }, uiKey = '';
+  let open = false, dirty = true, cams = [], shots = [], segs = [], talk = [], inserts = [], fades = { dips: [], gaps: [] }, uiKey = '', note = '';
   const players = new Map(); // Datei → { el, failed, image }
   const pref = v => { try { if (v === undefined) return localStorage.getItem('rb_video'); localStorage.setItem('rb_video', v); } catch { /* privat */ } return null; };
   const videos = () => ed.session.videos || [];
+  const usable = () => videos().some(v => !v.error); // ohne brauchbares Video bleibt das Fenster ganz weg
 
   // ---------- Datenstand ----------
   function refresh() {
@@ -59,7 +61,7 @@ export function setupVideo(ed) {
     const list = cams.length ? [['auto', 'A', tr_('Zeigt immer die Person, die gerade spricht')], ['grid', 'G', tr_('Alle gleichzeitig')], ...cams.map((c, i) => [c.key, i < 9 ? String(i + 1) : '', ''])] : [];
     $('#vidViews').innerHTML = list.map(([v, k, tip]) => `<button class="btn sm" data-v="${esc(v)}" title="${esc(tip)}"><i style="background:${esc(color(v))}"></i><span translate="no">${esc(names(v))}</span>${k ? `<span class="kbd">${k}</span>` : ''}</button>`).join('');
     for (const b of $$('[data-v]', row)) b.onclick = () => { choose(b.dataset.v); b.blur(); };
-    $('#vidNote').textContent = [
+    note = [
       ...pending.map(v => tr_(`Video von ${v.name} wird noch vorbereitet`)),
       ...bad.map(v => tr_(`Video von ${v.name} ist nicht nutzbar`)),
       ...(cams.length && !pending.length && !bad.length ? [tr_('Das Bild folgt jedem Schnitt in den Spuren und im Text.')] : []),
@@ -150,11 +152,13 @@ export function setupVideo(ed) {
     }
     for (const [key, p] of players) if (!used.has(key) && !p.image && !p.el.paused) p.el.pause();
     paint(t, now);
-    const seg = segAt(t), shot = shotAt(shots, t), r = range();
-    const key = [seg?.view, shot?.view, r ? 1 : 0].join('|');
+    const seg = segAt(t), shot = shotAt(shots, t), r = range(), ins = inserts.some(i => t >= i.a && t < i.b);
+    cv.classList.toggle('editable', ins && !ed.playing);
+    const key = [seg?.view, shot?.view, r ? 1 : 0, ins].join('|');
     if (key !== uiKey) {
       uiKey = key;
       for (const b of $$('[data-v]', row)) { b.classList.toggle('on', b.dataset.v === seg?.view); b.classList.toggle('live', !!shot?.auto && b.dataset.v === shot.view); }
+      $('#vidNote').textContent = ins ? tr_('Eingefügtes im Bild ziehen zum Verschieben, an den Ecken für die Größe.') : note;
       $('#vidScope').textContent = tr_(r ? 'für die Auswahl' : 'ab der Abspielposition');
     }
     drawStrip();
@@ -162,19 +166,114 @@ export function setupVideo(ed) {
   function paint(t, now) {
     const h = Math.max(90, cv.clientHeight), H = Math.min(1080, Math.round(h * Math.min(2, devicePixelRatio || 1) / 2) * 2), W = Math.round(H * 16 / 18) * 2;
     let waiting = false;
-    const frames = now.map(({ cam, file }) => {
+    const frames = now.map(({ cam, file, box }) => {
       const p = file && player(file);
-      if (!p || p.failed) return { cam, frame: null };
+      if (!p || p.failed) return { cam, box, frame: null };
       if (p.image) {
-        if (!p.el.naturalWidth) { waiting = true; return { cam, frame: null }; }
-        return { cam, frame: { w: p.el.naturalWidth, h: p.el.naturalHeight, draw: (c, ...a) => c.drawImage(p.el, ...a) } };
+        if (!p.el.naturalWidth) { waiting = true; return { cam, box, frame: null }; }
+        return { cam, box, frame: { w: p.el.naturalWidth, h: p.el.naturalHeight, draw: (c, ...a) => c.drawImage(p.el, ...a) } };
       }
-      if (p.el.readyState < 2) { waiting = true; return { cam, frame: null }; }
-      return { cam, frame: { w: p.el.videoWidth, h: p.el.videoHeight, draw: (c, ...a) => c.drawImage(p.el, ...a) } };
+      if (p.el.readyState < 2) { waiting = true; return { cam, box, frame: null }; }
+      return { cam, box, frame: { w: p.el.videoWidth, h: p.el.videoHeight, draw: (c, ...a) => c.drawImage(p.el, ...a) } };
     });
     if (waiting && cv.width === W && cv.height === H) return; // letztes Bild stehen lassen, bis das neue da ist
     if (cv.width !== W || cv.height !== H) { cv.width = W; cv.height = H; }
     compose(g, W, H, frames, ed.session.name, fadeLevel({ fades, inserts }, t));
+    drawHandles(W, H);
+  }
+
+  // ---------- Eingefügtes im Bild verschieben und in der Größe ändern ----------
+  let hover = false, dragBox = null;
+  // Das oberste eingefügte Bild oder Video an der Abspielposition: { x, f, box, r } in Bildpunkten der Zeichenfläche
+  function active(W = cv.width, H = cv.height) {
+    const t = ed.playhead, x = inserts.findLast(i => t >= i.a && t < i.b);
+    if (!x) return null;
+    const p = players.get('m' + x.m.id), f = { w: p?.el.naturalWidth || p?.el.videoWidth || x.m.width, h: p?.el.naturalHeight || p?.el.videoHeight || x.m.height };
+    if (!f.w || !f.h) return null;
+    const box = x.ins.box || fullBox(f, W, H);
+    return { x, f, box, r: boxRect(box, f, W, H) };
+  }
+  // Ecken, auch wenn das Bild über den Rand hinausragt, immer greifbar
+  function corners({ r }, W, H) {
+    const pad = 9 * cv.height / Math.max(1, cv.clientHeight), X = v => Math.max(pad, Math.min(W - pad, v)), Y = v => Math.max(pad, Math.min(H - pad, v));
+    return [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([sx, sy]) => ({ sx, sy, x: X(sx < 0 ? r.x : r.x + r.w), y: Y(sy < 0 ? r.y : r.y + r.h) }));
+  }
+  function drawHandles(W, H) {
+    const a = (hover || dragBox) && !ed.playing && active(W, H);
+    if (!a) return;
+    const k = H / Math.max(1, cv.clientHeight), c = corners(a, W, H);
+    g.save();
+    g.strokeStyle = INSERT; g.lineWidth = 1.5 * k; g.shadowColor = 'rgba(0,0,0,.6)'; g.shadowBlur = 3 * k;
+    g.strokeRect(c[0].x, c[0].y, c[2].x - c[0].x, c[2].y - c[0].y);
+    g.fillStyle = '#fff';
+    for (const p of c) { g.beginPath(); g.arc(p.x, p.y, 5 * k, 0, 7); g.fill(); g.stroke(); }
+    g.restore();
+  }
+  // Zeiger → Bildpunkt (das Bild kann in der Fläche Ränder haben)
+  function pointAt(e) {
+    const b = cv.getBoundingClientRect(), k = Math.min(b.width / cv.width, b.height / cv.height);
+    return { x: (e.clientX - b.left - (b.width - cv.width * k) / 2) / k, y: (e.clientY - b.top - (b.height - cv.height * k) / 2) / k, k };
+  }
+  function boxHit(e) {
+    const a = active();
+    if (!a) return null;
+    const p = pointAt(e), reach = (e.pointerType === 'touch' ? 24 : 14) / p.k;
+    const corner = corners(a, cv.width, cv.height).find(c => Math.hypot(c.x - p.x, c.y - p.y) < reach);
+    if (corner) return { a, p, corner };
+    return p.x >= a.r.x && p.x <= a.r.x + a.r.w && p.y >= a.r.y && p.y <= a.r.y + a.r.h ? { a, p } : null;
+  }
+  cv.onpointermove = e => {
+    if (dragBox) return;
+    const hit = !ed.playing && boxHit(e);
+    cv.style.cursor = !hit ? '' : hit.corner ? (hit.corner.sx === hit.corner.sy ? 'nwse-resize' : 'nesw-resize') : 'move';
+    if (!hover) { hover = true; if (!ed.playing) tick(); }
+  };
+  cv.onpointerleave = () => { hover = false; if (!ed.playing) tick(); };
+  cv.onpointerdown = e => {
+    const hit = e.button === 0 && !ed.playing && boxHit(e);
+    if (!hit) return;
+    e.preventDefault();
+    cv.setPointerCapture(e.pointerId);
+    const { a: { x: { ins }, f, box, r }, p: p0, corner } = hit, before = ins.box, W = cv.width, H = cv.height, x0 = e.clientX, y0 = e.clientY;
+    const snap = 8 / p0.k, round = v => Math.round(v * 10000) / 10000;
+    let moved = false;
+    const move = m => {
+      if (!moved && Math.hypot(m.clientX - x0, m.clientY - y0) < 3) return;
+      moved = true; dragBox = true;
+      const p = pointAt(m);
+      let { x, y, s } = box;
+      if (corner) {
+        // Die gegenüberliegende Ecke bleibt stehen
+        const ox = corner.sx < 0 ? r.x + r.w : r.x, oy = corner.sy < 0 ? r.y + r.h : r.y, dx = corner.sx * r.w, dy = corner.sy * r.h;
+        const k = Math.max(0.1 / s, Math.min(5 / s, ((p.x - p0.x + dx) * dx + (p.y - p0.y + dy) * dy) / (dx * dx + dy * dy)));
+        s *= k; x = (ox + dx * k / 2) / W; y = (oy + dy * k / 2) / H;
+      } else {
+        const free = m.ctrlKey || m.metaKey;
+        const fit = (pos, size, full) => { // an Rand und Mitte einrasten
+          const hits = [0, full - size, (full - size) / 2].map(v => ({ v, d: Math.abs(v - pos) })).sort((q, w) => q.d - w.d)[0];
+          return !free && hits.d < snap ? hits.v : pos;
+        };
+        // Ein Rest bleibt immer im Bild, sonst wäre es nicht mehr zu greifen
+        const keep = (pos, size, full) => Math.max(Math.min(full, size) * 0.2 - size, Math.min(full - Math.min(full, size) * 0.2, pos));
+        x = (keep(fit(r.x + p.x - p0.x, r.w, W), r.w, W) + r.w / 2) / W; y = (keep(fit(r.y + p.y - p0.y, r.h, H), r.h, H) + r.h / 2) / H;
+      }
+      ins.box = { x: round(x), y: round(y), s: round(s) };
+      tick();
+    };
+    const end = m => {
+      cv.removeEventListener('pointermove', move); cv.removeEventListener('pointerup', end); cv.removeEventListener('pointercancel', end);
+      dragBox = null;
+      const next = ins.box;
+      if (before) ins.box = before; else delete ins.box;
+      if (moved && m.type === 'pointerup') setBox(ins, next); else tick();
+    };
+    cv.addEventListener('pointermove', move); cv.addEventListener('pointerup', end); cv.addEventListener('pointercancel', end);
+  };
+  const setBox = (ins, box) => edit(() => { const cur = ed.edl.video.inserts.find(i => i.id === ins.id); if (cur) { if (box) cur.box = box; else delete cur.box; } });
+  // Klein in der Ecke unten rechts, mit etwas Abstand zum Rand
+  function cornerBox(m) {
+    const s = 0.35, r = boxRect({ x: 0, y: 0, s }, { w: m.width || 16, h: m.height || 9 }, 16, 9);
+    return { x: 1 - (r.w / 2 + 0.4) / 16, y: 1 - (r.h / 2 + 0.4) / 9, s };
   }
 
   // ---------- Kameraspur über der Zeitachse ----------
@@ -252,6 +351,8 @@ export function setupVideo(ed) {
     ed.contextMenu(x, y, [
       { title: `${s.m.name} · ${fmtTime(s.a, true)} – ${fmtTime(s.b, true)}` },
       { label: 'Hierher springen', icon: icon.play, action: () => ed.seek(s.a) },
+      { label: 'Ganzes Bild', icon: icon.cam, disabled: !s.ins.box, action: () => setBox(s.ins, null) },
+      { label: 'Klein über der Kamera', icon: icon.cam, action: () => { if (ed.playhead < s.a || ed.playhead >= s.b) ed.seek(s.a); setBox(s.ins, cornerBox(s.m)); } },
       ...(s.m.hasAudio && !s.ins.sound ? [{ label: 'Ton des Videos dazunehmen', icon: icon.wave, action: () => withSound(s.ins, s.m, s.a) }] : []),
       '-',
       { label: s.ins.sound ? 'Bild entfernen (Ton bleibt)' : 'Entfernen', icon: icon.trash, danger: true, action: () => edit(() => { ed.edl.video.inserts = ed.edl.video.inserts.filter(i => i !== s.ins); }) },
@@ -389,13 +490,15 @@ export function setupVideo(ed) {
         <label class="field grow">Qualität<select data-k="q"><option value="std" ${opt.q !== 'high' ? 'selected' : ''}>Standard</option><option value="high" ${opt.q === 'high' ? 'selected' : ''}>Hoch</option></select></label>
       </div>
       <div class="muted" data-size></div>
+      ${ed.exportTarget.html()}
       <div class="hint">Dein Rechner rendert das Bild, der Server ergänzt den Ton mit den Einstellungen aus „Exportieren“. Lass diesen Tab so lange offen, weiterschneiden kannst du trotzdem.</div>
       <div class="col hidden" data-prog style="gap:6px"><div class="row"><span data-step class="grow muted"></span><span data-pct class="mono"></span></div><div class="progress"><i></i></div><div class="muted" data-speed style="font-size:12.5px"></div></div>
       <div class="row" style="justify-content:flex-end;gap:8px"><button class="btn danger hidden" data-cancel>Abbrechen</button><button class="btn" data-x>Schließen</button><button class="btn primary" data-go>${icon.download}Export starten</button></div>
     </div>`);
     const read = () => ({ height: +$('[data-k=height]', m).value, q: $('[data-k=q]', m).value });
     const size = () => { $('[data-size]', m).textContent = tr_(`Länge ${fmtTime(outTotal())}, ungefähr ${fmtBytes((rate(read()) + 192e3) / 8 * outTotal())}`); };
-    for (const s of $$('select', m)) s.onchange = size;
+    for (const s of $$('select[data-k]', m)) s.onchange = size;
+    ed.exportTarget.wire(m);
     size();
     $('[data-x]', m).onclick = () => m.close();
     $('[data-cancel]', m).onclick = cancel;
@@ -424,7 +527,7 @@ export function setupVideo(ed) {
         w.onerror = e => reject(new Error(e.message || 'Worker'));
         w.onmessage = ({ data: d }) => {
           if (d.type === 'start') { j.at = performance.now(); j.step = d.hw ? 'Bild wird gerendert (Hardware)' : 'Bild wird gerendert (Prozessor)'; }
-          else if (d.type === 'progress') Object.assign(j, { p: Math.min(1, d.p), speed: d.p * total * 1000 / (performance.now() - j.at), uploading: d.uploading });
+          else if (d.type === 'progress') Object.assign(j, { p: Math.min(1, d.p), speed: d.p * total * 1000 / (performance.now() - j.at), uploading: d.uploading, helpers: d.helpers, spent: d.spent });
           else if (d.type === 'done') resolve();
           else if (d.type === 'error') reject(new Error(d.message));
           showJob();
@@ -454,6 +557,13 @@ export function setupVideo(ed) {
     job.cancelled = true;
     job.reject?.(new Error('cancelled'));
   }
+  // Was kostet gerade die meiste Zeit?
+  function slow({ uploading, spent: s }) {
+    if (uploading > 0.7) return tr_('wartet überwiegend auf den Upload zum Server');
+    const all = s ? s.read + s.draw + s.encode : 0;
+    if (!all) return '';
+    return tr_(s.read > all / 2 ? 'am längsten dauert das Lesen der Aufnahmen' : s.encode > all / 2 ? 'am längsten dauert das Encodieren' : '');
+  }
   function showJob() {
     const pct = Math.floor((job?.p || 0) * 100);
     btn.innerHTML = icon.cam + `<span>${job ? `Video ${pct} %` : 'Video'}</span>`;
@@ -469,7 +579,7 @@ export function setupVideo(ed) {
     if (!job) return;
     const el = job.at ? (performance.now() - job.at) / 1000 : 0, rest = el > 8 && job.p > 0.01 && job.p < 1 ? el * (1 - job.p) / job.p : 0;
     $('[data-step]', m).textContent = tr_(job.step) + (rest ? ` · ${tr_(rest < 90 ? `noch ca. ${Math.max(5, Math.round(rest / 5) * 5)} s` : `noch ca. ${Math.ceil(rest / 60)} min`)}` : '');
-    $('[data-speed]', m).textContent = el < 4 || !job.speed || job.p >= 1 ? '' : tr_(`${job.speed.toFixed(1)}-fache Geschwindigkeit`) + (job.uploading > 0.7 ? ' · ' + tr_('wartet überwiegend auf den Upload zum Server') : '');
+    $('[data-speed]', m).textContent = el < 4 || !job.speed || job.p >= 1 ? '' : [tr_(`${job.speed.toFixed(1)}-fache Geschwindigkeit`), tr_(`${job.helpers} Abschnitte gleichzeitig`), slow(job)].filter(Boolean).join(' · ');
     $('[data-pct]', m).textContent = pct + ' %';
     $('.progress i', m).style.width = pct + '%';
   }
@@ -485,7 +595,18 @@ export function setupVideo(ed) {
     dirty = true;
     if (v) tick();
   }
-  function showButton() { btn.classList.toggle('hidden', !videos().length); }
+  function showButton() { btn.classList.toggle('hidden', !usable()); if (open && !usable()) setOpen(false, false); }
+  // Feste Größen. Bei „Groß“ macht der Detailbereich unten Platz, Spuren und Zeitachse bleiben immer sichtbar.
+  function setSize(k, byUser = true) {
+    row.dataset.size = k;
+    for (const b of $$('[data-size]', row)) { b.classList.toggle('active', b.dataset.size === k); b.setAttribute('aria-pressed', String(b.dataset.size === k)); }
+    if (!byUser) return;
+    try { localStorage.setItem('rb_video_size', k); } catch { /* privat */ }
+    if (k === 'l') ed.showList(false);
+    window.dispatchEvent(new Event('resize')); // Zeitachse an die neue Höhe anpassen
+  }
+  for (const b of $$('#vidSize [data-size]')) b.onclick = () => { setSize(b.dataset.size); b.blur(); };
+  setSize((() => { try { const k = localStorage.getItem('rb_video_size'); return SIZES.some(s => s[0] === k) ? k : 's'; } catch { return 's'; } })(), false);
   btn.onclick = () => { setOpen(!open); btn.blur(); };
   $('#vidExport').onclick = openExport;
   new ResizeObserver(() => { if (open && !ed.playing) tick(); }).observe(row);
@@ -497,12 +618,12 @@ export function setupVideo(ed) {
     try {
       const s = await api(`/api/sessions/${sid}`);
       ed.session.videos = s.videos;
-      dirty = true; if (!ed.playing) tick();
+      dirty = true; showButton(); if (!ed.playing) tick();
     } catch { /* nächster Versuch */ }
     waitReady();
   }
   showJob(); showButton();
-  if (videos().length && pref() !== '0') setOpen(true, false);
+  if (usable() && pref() !== '0') setOpen(true, false);
   waitReady();
 
   return {

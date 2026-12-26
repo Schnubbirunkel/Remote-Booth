@@ -1,8 +1,14 @@
 /* Video im Editor: Vorschau mit Perspektivwahl und Kameraspur (nur bei Aufnahmen mit Video) */
-.vid { flex: 0 1 auto; height: clamp(150px, 25vh, 320px); min-height: 150px; max-height: 65vh; margin: 0 12px 10px; padding: 10px; display: flex; gap: 16px; border: 1px solid var(--line); border-radius: 18px; background: var(--glass); overflow: hidden; resize: vertical; }
-.vid > canvas { height: 100%; aspect-ratio: 16 / 9; border-radius: 10px; background: #0b0e15; flex: none; }
+.vid { --h: clamp(150px, 25vh, 320px); flex: 0 1 auto; height: var(--h); min-height: 150px; margin: 0 12px 10px; padding: 10px; display: flex; gap: 16px; border: 1px solid var(--line); border-radius: 18px; background: var(--glass); overflow: hidden; }
+/* Feste Größen per Knopf. „Groß“ nimmt, was da ist: Die Zeitachse behält ihre Mindesthöhe (.tl-area in edit.html). */
+.vid[data-size=m] { --h: clamp(200px, 42vh, 560px); }
+.vid[data-size=l] { --h: 100vh; }
+.vid > canvas { height: 100%; aspect-ratio: 16 / 9; max-width: calc(100% - 250px); object-fit: contain; border-radius: 10px; background: #0b0e15; flex: none; }
+.vid > canvas.editable { touch-action: none; }
 .vid-side { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 10px; padding: 4px 4px 2px 0; overflow-y: auto; }
-.vid-h { font-size: 13.5px; }
+.vid-h { font-size: 13.5px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.vid-h .seg { flex: none; }
+.vid-h .seg button { height: 26px; padding: 0 10px; font-size: 12.5px; }
 .vid-views { display: flex; flex-wrap: wrap; gap: 8px; }
 .vid-views .btn { gap: 8px; max-width: 100%; }
 .vid-views .btn i { width: 9px; height: 9px; border-radius: 50%; flex: none; }
@@ -25,14 +31,20 @@
   body.text-mode:has(> .vid:not(.hidden)) > .tl-area { grid-area: 4 / 1; margin-right: 0; border-radius: 0 0 0 18px; }
   body.text-mode:has(> .vid:not(.hidden)) > .bottom { grid-row: 5; }
   body.text-mode:has(> .vid:not(.hidden))::after { grid-row: 6; }
-  body.text-mode > .vid { grid-area: 4 / 2; height: auto !important; max-height: none; min-height: 0; margin: 0 12px 0 0; flex-direction: column; gap: 12px; border-width: 0 1px 1px; border-radius: 0 0 18px 0; resize: none; }
-  body.text-mode > .vid > canvas { width: 100%; height: auto; }
+  body.text-mode > .vid { grid-area: 4 / 2; height: auto !important; max-height: none; min-height: 0; margin: 0 12px 0 0; flex-direction: column; gap: 12px; border-width: 0 1px 1px; border-radius: 0 0 18px 0; }
+  body.text-mode > .vid > canvas { width: 100%; max-width: none; height: auto; }
+  body.text-mode:has(> .vid[data-size=m]:not(.hidden)) { grid-template-columns: minmax(0, 1fr) clamp(360px, 42vw, 760px); }
+  body.text-mode:has(> .vid[data-size=l]:not(.hidden)) { grid-template-columns: minmax(0, 1fr) clamp(420px, 56vw, 1100px); }
 }
 @media (pointer: coarse) { .camrow { height: 38px; } .camrow .ovpad { width: 20px; } }
 @media (max-height: 760px) { body:not(.text-mode) .vid-note { display: none; } }
 @media (max-width: 760px) {
-  .vid { flex-direction: column; height: auto; max-height: 36vh; gap: 8px; margin: 0 8px 8px; resize: none; }
-  .vid > canvas { height: auto; width: 100%; max-height: 17vh; object-fit: contain; }
+  .vid { flex-direction: column; height: auto; max-height: 36vh; gap: 8px; margin: 0 8px 8px; }
+  .vid > canvas { height: auto; width: 100%; max-width: none; max-height: 17vh; }
+  .vid[data-size=m] { max-height: 44vh; }
+  .vid[data-size=m] > canvas { max-height: 25vh; }
+  .vid[data-size=l] { max-height: 52vh; }
+  .vid[data-size=l] > canvas { max-height: 33vh; }
   .vid-note { display: none; }
   .camrow { margin: 0 8px; }
   #videoBtn span { display: none; }

@@ -112,7 +112,7 @@ async function init() {
     sid,
     get session() { return session; }, get edl() { return edl; }, get sources() { return sources; }, get sel() { return sel; },
     get playhead() { return playhead; }, get playing() { return playing; }, get pps() { return pps; }, get scrollLeft() { return Math.round(scroller.scrollLeft); },
-    total: editTotal, redraw: draw, snapshot, touch, seek, contextMenu, startExport, addSourceClip, clientId: myClient,
+    total: editTotal, redraw: draw, snapshot, touch, seek, contextMenu, startExport, exportTarget, showList, addSourceClip, clientId: myClient,
     onWheel,
     get exportFades() { return { fadeIn: expPrefs.fadeIn, fadeOut: expPrefs.fadeOut }; },
   });
@@ -1158,10 +1158,30 @@ function freeExtraLane(start, len) {
 }
 
 // ---------------- Export ----------------
-const expPrefs = Object.assign({ bitrate: 128, channels: 1, loudnorm: -16, fadeIn: 0, fadeOut: 2, singleTracks: false, loudnormTracks: false },
+const expPrefs = Object.assign({ bitrate: 128, channels: 1, loudnorm: -16, fadeIn: 0, fadeOut: 2, singleTracks: false, loudnormTracks: false, download: false },
   JSON.parse(localStorage.getItem('ps_export') || '{}'));
 // Ab 2.11 heißt die Option „Rohfassung“ (umgekehrt) – eine alte Einstellung „Effekte anwenden: aus“ einmalig zurücksetzen
 if (expPrefs.v !== 2) { expPrefs.applyFx = true; expPrefs.v = 2; localStorage.setItem('ps_export', JSON.stringify(expPrefs)); }
+
+// Wohin mit dem Ergebnis? Auswahl für beide Export-Dialoge (Ton und Video)
+const exportTarget = {
+  html: () => `<div class="col" style="gap:8px"><label class="field">Speichern<select data-target>
+      <option value="server" ${expPrefs.download ? '' : 'selected'}>Auf dem Server, im Exportordner</option>
+      <option value="download" ${expPrefs.download ? 'selected' : ''}>Auf diesem Computer, als Download</option></select></label>
+    <div class="hint" data-where></div></div>`,
+  wire(m) {
+    const sel = $('[data-target]', m), out = $('[data-where]', m);
+    const show = () => {
+      const dl = sel.value === 'download', bad = !dl && exportDirError;
+      out.style.cssText = bad ? 'border-color:#7a2a35;color:#ffb3bd' : '';
+      if (dl) out.textContent = 'Der Download startet von selbst, sobald alles fertig ist. Im Exportordner landet nichts. Der Server hebt die Datei noch einen Tag auf, falls der Download abbricht.';
+      else if (bad) out.textContent = `⚠️ Exportordner nicht beschreibbar (${exportDirError}). Der Export wird nur in AppData gespeichert.`;
+      else out.innerHTML = `<span>📁 Wird gespeichert in</span> <b translate="no">${esc(exportDir || '')}</b> <span>(Unterordner je Aufnahme)</span>`;
+    };
+    sel.onchange = () => { expPrefs.download = sel.value === 'download'; localStorage.setItem('ps_export', JSON.stringify(expPrefs)); show(); };
+    show();
+  },
+};
 
 function openExport() {
   const m = modal(`<h2>Podcast exportieren</h2>
@@ -1182,13 +1202,13 @@ function openExport() {
       <label class="check"><span class="switch"><input type="checkbox" data-k="singleTracks" ${expPrefs.singleTracks ? 'checked' : ''}><span></span></span>Zusätzlich jede Spur einzeln exportieren (geschnitten & synchron, z. B. für Audacity/Reaper)</label>
       <label class="check"><span class="switch"><input type="checkbox" data-k="loudnormTracks" ${expPrefs.loudnormTracks ? 'checked' : ''}><span></span></span>Lautheit auch bei Einzelspuren angleichen</label>
       <label class="check"><span class="switch"><input type="checkbox" data-k="rawExport" ${expPrefs.applyFx === false ? 'checked' : ''}><span></span></span>Rohfassung: ohne Effekte und Summen-Limiter (nur Schnitte und Lautstärke – z. B. zum Weiterbearbeiten in Reaper)</label>
-      ${exportDirError ? `<div class="hint" style="border-color:#7a2a35;color:#ffb3bd">⚠️ Exportordner nicht beschreibbar (${esc(exportDirError)}). Der Export wird nur in AppData gespeichert.</div>` : ''}
-      ${exportDir ? `<div class="hint">📁 Wird gespeichert in <b>${esc(exportDir)}</b> (Unterordner je Aufnahme) und kann zusätzlich hier heruntergeladen werden.</div>` : ''}
+      ${exportTarget.html()}
       <div class="hint">Der Export klingt genau wie die Wiedergabe im Editor (gleiche Effekte, gleicher Summen-Limiter). Stummgeschaltete Spuren (M) werden weggelassen, Solo dient nur zum Abhören. Der Export läuft auf dem Server mit niedriger Priorität und nutzt mehrere Kerne parallel.</div>
       <div class="col hidden" data-prog style="gap:6px"><div class="row"><span data-step class="grow muted"></span><span data-pct class="mono"></span></div><div class="progress"><i></i></div></div>
       <div class="row" style="justify-content:flex-end;gap:8px"><button class="btn danger hidden" data-cancel>Abbrechen</button><button class="btn" data-x>Schließen</button><button class="btn primary" data-go>${icon.download}Export starten</button></div>
     </div>`);
   expModal = m;
+  exportTarget.wire(m);
   $('[data-x]', m).onclick = () => m.close();
   $('[data-cancel]', m).onclick = cancelExport;
   if (expJob?.state === 'running') showExportRunning(m);
@@ -1272,10 +1292,16 @@ async function pollExport(initial = false) {
     session = await api(`/api/sessions/${sid}`);
     renderExports();
     showList(true, false);
-    // Kein automatischer Download – die Dateien liegen im Exportordner bzw. in der Liste unter der Zeitachse
+    // Automatisch heruntergeladen wird nur auf Wunsch, sonst liegen die Dateien im Exportordner und in der Liste unter der Zeitachse
+    const loads = (j.results || []).filter(r => r.temp);
+    for (const [i, r] of loads.entries()) setTimeout(() => {
+      const a = document.createElement('a');
+      a.href = `/api/sessions/${sid}/files/${encodeURIComponent(r.name)}`; a.download = r.name;
+      document.body.append(a); a.click(); a.remove();
+    }, i * 800);
     const where = j.results?.find(r => r.hostPath)?.hostPath;
     const took = j.elapsed ? ` (Dauer ${Math.floor(j.elapsed / 60000)}:${String(Math.floor(j.elapsed / 1000) % 60).padStart(2, '0')})` : '';
-    toast(where ? `Export fertig${took} – gespeichert in ${where.replace(/\/[^/]+$/, '')}` : `Export fertig${took} – unten herunterladen.`, { ms: 8000 });
+    toast(loads.length ? `Export fertig${took} – der Download startet.` : where ? `Export fertig${took} – gespeichert in ${where.replace(/\/[^/]+$/, '')}` : `Export fertig${took} – unten herunterladen.`, { ms: 8000 });
     if (m) m.close();
   }
 }
@@ -1285,7 +1311,7 @@ function renderExports() {
   const box = $('#exports');
   if (!list.length) { box.innerHTML = '<div class="muted" style="font-size:13px">Noch nichts exportiert.</div>'; return; }
   box.innerHTML = list.map(x => `<div class="li"><span class="k" style="background:${x.kind === 'mix' ? '#1f2a52' : '#1c2a26'};color:${x.kind === 'mix' ? '#7c8cff' : '#3ddc97'}">${x.kind === 'video' ? icon.cam : icon.wave}</span>
-    <a class="t grow" href="/api/sessions/${sid}/files/${encodeURIComponent(x.name)}" title="${esc(x.hostPath ? 'Gespeichert unter ' + x.hostPath + ' – Klick lädt herunter' : 'Herunterladen')}">${x.hostPath ? '📁 ' : ''}<span translate="no">${esc(x.name)}</span></a>
+    <a class="t grow" href="/api/sessions/${sid}/files/${encodeURIComponent(x.name)}" title="${esc(x.hostPath ? 'Gespeichert unter ' + x.hostPath + ' – Klick lädt herunter' : x.temp ? 'Herunterladen – wird einen Tag nach dem Export gelöscht' : 'Herunterladen')}">${x.hostPath ? '📁 ' : ''}<span translate="no">${esc(x.name)}</span></a>
     <span class="muted mono" style="font-size:12px">${fmtTime(x.duration)} · ${fmtBytes(x.size)}</span>
     <button class="btn sm icon danger" data-n="${esc(x.name)}" title="Löschen">${icon.trash}</button></div>`).join('');
   for (const b of $$('[data-n]', box)) b.onclick = async () => {

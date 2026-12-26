@@ -464,6 +464,7 @@ async function runExportV2(s, opts, job, { useExt, folder, outDir, dir, picture 
     title: s.name,
     limiter: opts.bypassFx ? null : (edl.master?.limiter || { on: true, ceiling: -1, release: 50 }),
   };
+  if (picture) base.bitrate = 320; // nur Zwischenschritt, im Video steckt am Ende AAC
   const slug = safeName(s.name).slice(0, 30) + '-' + new Date().toISOString().slice(11, 19).replace(/:/g, '');
   const list = [{ kind: 'mix', name: `${slug}-mix.mp3`, lanes: all.lanes, opt: base }];
   const names = trackFileNames(slug, all.lanes.map(l => l.name));
@@ -478,7 +479,7 @@ async function runExportV2(s, opts, job, { useExt, folder, outDir, dir, picture 
   const finish = (j, k, outFile, editedDur) => {
     if (useExt) openUp(outFile, false);
     results[k] = { kind: j.kind, name: j.name, size: fs.statSync(outFile).size, duration: editedDur, createdAt: Date.now(),
-      dir: useExt ? 'ext' : 'out', folder, hostPath: useExt ? path.join(exportDir(), folder, j.name) : null, path: path.join(outDir, j.name) };
+      dir: useExt ? 'ext' : 'out', folder, hostPath: useExt ? path.join(exportDir(), folder, j.name) : null, path: path.join(outDir, j.name), ...(opts.download ? { temp: true } : {}) };
   };
   // Platz für Zwischendateien (32 Bit float je Spur, lokal)?
   const tmpBytes = (all.lanes.length + all.files.length) * all.totalDur * 48000 * 4 * base.channels * 1.1;
@@ -570,17 +571,34 @@ async function runExportV2(s, opts, job, { useExt, folder, outDir, dir, picture 
   job.state = 'done'; job.progress = 1; job.step = 'Fertig'; job.results = results; job.endedAt = Date.now();
 }
 
+// Exporte, die nur zum Herunterladen gedacht waren, nach einem Tag wegräumen
+const TEMP_EXPORT_MS = 24 * 3600e3;
+function dropTempExports() {
+  for (const s of store.sessions.values()) {
+    const old = (s.exports || []).filter(x => x.temp && Date.now() - x.createdAt > TEMP_EXPORT_MS);
+    if (!old.length) continue;
+    try {
+      for (const x of old) fs.rmSync(exportFilePath(s, x), { force: true });
+      s.exports = s.exports.filter(x => !old.includes(x));
+      store.saveSession(s);
+    } catch (e) { console.warn(`Temporary export ${s.id}:`, e.message); }
+  }
+}
+setTimeout(dropTempExports, 10000);
+setInterval(dropTempExports, 30 * 60000);
+
 async function runExport(s, opts, picture = null) {
   const job = { state: 'running', progress: 0, step: 'Vorbereiten …', error: null, startedAt: Date.now() };
   jobs.set(s.id, job);
   try {
     const dir = store.sessionDir(s.id);
-    const useExt = exportDirUsable();
+    // Nur zum Herunterladen: Die Datei bleibt im Projektordner und wird nach einem Tag gelöscht
+    const useExt = !opts.download && exportDirUsable();
     const folder = useExt ? exportFolderName(s) : null;
     const outDir = useExt ? path.join(exportDir(), folder) : path.join(dir, 'out');
     fs.mkdirSync(outDir, { recursive: true });
     if (useExt) openUp(outDir, true);
-    else console.warn(`Export folder ${exportDir()} not writable – saving inside the project folder`);
+    else if (!opts.download) console.warn(`Export folder ${exportDir()} not writable – saving inside the project folder`);
     if (s.edl?.version === 2) return await runExportV2(s, opts, job, { useExt, folder, outDir, dir, picture });
     const edl = s.edl || { cuts: [], tracks: {} };
     const tracks = [];
@@ -628,7 +646,7 @@ async function runExport(s, opts, picture = null) {
       });
       if (useExt) openUp(outFile, false);
       results.push({ kind: j.kind, name: j.name, size: fs.statSync(outFile).size, duration: dur, createdAt: Date.now(),
-        dir: useExt ? 'ext' : 'out', folder, hostPath: useExt ? path.join(exportDir(), folder, j.name) : null, path: path.join(outDir, j.name) });
+        dir: useExt ? 'ext' : 'out', folder, hostPath: useExt ? path.join(exportDir(), folder, j.name) : null, path: path.join(outDir, j.name), ...(opts.download ? { temp: true } : {}) });
     }
     s.exports = [...results, ...(s.exports || [])].slice(0, 30);
     store.saveSession(s);
