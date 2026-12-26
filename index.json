@@ -1,6 +1,6 @@
 {
   "version": 2,
-  "updated_at": "2026-12-22T10:30:02Z",
+  "updated_at": "2026-12-26T19:35:35Z",
   "app_count": 1,
   "base_url": "https://cdn.jsdelivr.net/gh/Schnubbirunkel/Remote-Booth@gh-pages",
   "apps": [
@@ -22,8 +22,8 @@
       "thumbnail": "/apps/io.github.schnubbirunkel.remotebooth/assets/editor-en.webp",
       "compose_url": "/apps/io.github.schnubbirunkel.remotebooth/docker-compose.yml",
       "meta_url": "/apps/io.github.schnubbirunkel.remotebooth/meta.json",
-      "content_hash": "d8de3b04",
-      "version": "1.8.4"
+      "content_hash": "b1e75a2d",
+      "version": "1.9.0"
     }
   ]
 }
