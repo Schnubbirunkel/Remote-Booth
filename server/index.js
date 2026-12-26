@@ -1036,7 +1036,7 @@ async function api(req, res, url) {
         if (b.edl.version === 2) Object.assign(s.edl, {
           version: 2, laneOrder: Array.isArray(b.edl.laneOrder) ? b.edl.laneOrder : [], clips: Array.isArray(b.edl.clips) ? b.edl.clips : [],
           groups: b.edl.groups || {}, knownSources: Array.isArray(b.edl.knownSources) ? b.edl.knownSources : [],
-          ...(Array.isArray(b.edl.video?.cuts) ? { video: { cuts: b.edl.video.cuts, inserts: Array.isArray(b.edl.video.inserts) ? b.edl.video.inserts : [] } } : {}), // Perspektivwechsel, eigene Bilder
+          ...(Array.isArray(b.edl.video?.cuts) ? { video: { cuts: b.edl.video.cuts, inserts: Array.isArray(b.edl.video.inserts) ? b.edl.video.inserts : [], v: +b.edl.video.v || 0 } } : {}), // Perspektivwechsel, eigene Bilder
         });
       }
       if (b.edl || typeof b.name === 'string') { s.rev = (s.rev || 0) + 1; s.revBy = by; s.revAt = Date.now(); }

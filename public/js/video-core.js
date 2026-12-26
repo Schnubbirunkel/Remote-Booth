@@ -26,7 +26,7 @@ export function buildCams(edl, session) {
   const order = edl.laneOrder || [];
   for (const cam of cams.values()) {
     const srcs = new Set(cam.videos.map(v => v.src));
-    cam.clips = (edl.clips || []).filter(c => srcs.has(c.src) && edl.tracks[c.lane]).map(c => ({ start: c.start, len: c.len, in: c.in, src: c.src, lane: c.lane, mute: !!edl.tracks[c.lane].mute }))
+    cam.clips = (edl.clips || []).filter(c => srcs.has(c.src) && edl.tracks[c.lane]).map(c => ({ start: c.start, len: c.len, in: c.in, src: c.src, lane: c.lane, mute: !!edl.tracks[c.lane].mute, ...clipFades(c) }))
       .sort((x, y) => x.start - y.start || x.mute - y.mute);
     const first = cam.clips.find(c => !c.mute) || cam.clips[0];
     if (!first) continue;
@@ -136,6 +136,59 @@ export function insertAnchors(edl, a, b) {
   const from = looseAnchor(edl, a), to = looseAnchor(edl, b - TAIL);
   return from && to ? { from, to: { ...to, off: (to.off || 0) + TAIL } } : null;
 }
+// Erste (oberste) Spur, die zu einer Kamera gehört. Was in Spuren darüber liegt, ist vor der Kamera zu sehen, alles darunter dahinter.
+export const cameraLane = cams => Math.min(Infinity, ...cams.map(c => c.li));
+// Eingefügtes gehört zur Spur, an deren Ton es hängt (eigener Ton oder Musik). Ohne so eine Spur liegt es vorn.
+// Ergebnis nach Ebenen sortiert, Vorderstes zuletzt. levels: Deckkraft über der Kamera, [{ a, b, v0, v1 }]
+const BED = 10, SOFT = 0.6; // so lange darf Musik mit Bild ins Gespräch reichen, bevor sie als Musikbett gilt; weicher Wechsel ohne Fade
+export function layerInserts(edl, inserts, cams, talk) {
+  const order = new Map((edl.laneOrder || []).map((id, i) => [id, i])), cam = cameraLane(cams);
+  const music = (edl.clips || []).filter(c => edl.tracks[c.lane]?.kind === 'extra' && !edl.tracks[c.lane].mute);
+  for (const i of inserts) {
+    i.lane = i.clip?.lane || null;
+    i.z = i.lane ? order.get(i.lane) : -1;
+    i.behind = i.lane ? i.z > cam : !!i.ins.back;
+    // Woran es hängt, bzw. frei Platziertes: jede Musik, die dort gerade läuft
+    const clips = i.clip ? [i.clip] : music.filter(c => c.start < i.b && c.start + c.len > i.a);
+    delete i.clip;
+    const levels = i.levels = [], add = (a, b, v0, v1) => { if (b - a > 0.01) levels.push({ a, b, v0, v1 }); };
+    for (const [ts, te] of talk) {
+      if (te <= i.a || ts >= i.b) continue;
+      let softIn = false, softOut = false;
+      // Weicher Übergang zwischen Eingefügtem und Kamera, genau so lange, wie die Musik ein- oder ausblendet
+      for (const c of clips) {
+        const { fi, fo } = clipFades(c), e = c.start + c.len;
+        const outAt = e - fo, inTo = c.start + fi;
+        if (fo >= MIN_FADE && i.b > outAt && i.b < e + 0.3 && ts < e && te > outAt && (!i.behind || e - ts <= Math.max(BED, 2 * fo))) {
+          if (i.behind) add(ts, outAt, 1, 1);
+          add(Math.max(ts, outAt), Math.min(e, i.b), 1, 0);
+          softOut = true;
+        }
+        if (fi >= MIN_FADE && i.a < inTo && i.a > c.start - 0.3 && te > c.start && ts < inTo && (!i.behind || te - c.start <= Math.max(BED, 2 * fi))) {
+          add(Math.max(c.start, i.a), Math.min(te, inTo), 0, 1);
+          if (i.behind) add(inTo, te, 1, 1);
+          softIn = true;
+        }
+      }
+      if (!i.behind) continue;
+      add(ts, te, 0, 0);
+      // Blendet das Gespräch selbst ein oder aus, gibt das die Länge vor
+      const own = (x, k) => Math.max(SOFT, ...cams.flatMap(c => c.clips).filter(c => Math.abs((k === 'fi' ? c.start : c.start + c.len) - x) < 0.05).map(c => c[k]));
+      if (!softOut && i.a < ts) add(ts, Math.min(i.b, te, ts + own(ts, 'fi')), 1, 0);
+      if (!softIn && i.b > te) add(Math.max(i.a, ts, te - own(te, 'fo')), te, 0, 1);
+    }
+  }
+  return inserts.sort((x, y) => y.z - x.z);
+}
+export function insertLevel(i, t) {
+  const on = (i.levels || []).filter(l => t >= l.a - EPS && t <= l.b);
+  if (!on.length) return 1;
+  const v = on.map(l => l.v0 + (l.v1 - l.v0) * Math.max(0, Math.min(1, (t - l.a) / (l.b - l.a))));
+  return i.behind ? Math.max(...v) : Math.min(...v);
+}
+// Zeiten, in denen Bild und Kamera weich ineinander übergehen (dort blendet nichts nach Schwarz)
+const dissolves = inserts => inserts.flatMap(i => (i.levels || []).filter(l => l.v0 !== l.v1));
+
 // [{ a, b, x, ins, m }]: im Schnitt von a bis b zu sehen, x = Stelle in der Datei bei a
 export function resolveInserts(edl, media) {
   const byId = new Map((media || []).map(m => [m.id, m])), bySrc = clipsBySrc(edl), out = [];
@@ -146,7 +199,8 @@ export function resolveInserts(edl, media) {
   for (const ins of edl.video?.inserts || []) {
     const m = byId.get(ins.media);
     if (!m) continue;
-    if (ins.sound) { for (const c of bySrc.get(ins.sound) || []) out.push({ a: c.start, b: c.start + c.len, x: c.in, ins, m }); continue; }
+    const tied = ins.sound || ins.follow; // eigener Ton bzw. die Musik, der das Bild folgt
+    if (tied) { for (const c of (bySrc.get(tied) || []).filter(c => edl.tracks[c.lane])) out.push({ a: c.start, b: c.start + c.len, x: c.in, ins, m, clip: c }); continue; }
     const a = time(ins.from), b = time(ins.to);
     if (a != null && b - a > 0.05) out.push({ a: Math.max(0, a), b, x: 0, ins, m });
   }
@@ -156,13 +210,13 @@ const mediaFile = m => ({ key: 'm' + m.id, path: `media/${m.id}/file`, image: m.
 
 // Was ist zur Schnittzeit t zu sehen? [{ cam, file, t }], leer = Titelbild. Kürzere Videos laufen in Schleife.
 export function sceneAt({ cams, shots, talk, inserts }, t) {
-  const on = inserts.filter(i => t >= i.a - EPS && t < i.b - EPS);
-  // Eingefügtes mit eigener Größe (box) liegt über dem Bild, das sonst zu sehen wäre
-  const full = on.findLastIndex(i => !i.ins.box);
-  const base = full < 0 ? camScene({ cams, shots, talk }, t) : [insertScene(on[full], t)];
-  return [...base, ...on.slice(full + 1).map(i => ({ ...insertScene(i, t), box: i.ins.box, insert: i }))];
+  const on = inserts.filter(i => t >= i.a - EPS && t < i.b - EPS).map(i => ({ i, alpha: insertLevel(i, t) })).filter(x => x.alpha > 0.002);
+  // Eingefügtes mit eigener Größe (box) oder mitten im Übergang liegt über dem Bild, das sonst zu sehen wäre (over)
+  const full = on.findLastIndex(({ i, alpha }) => !i.ins.box && alpha > 0.998);
+  const base = full < 0 ? camScene({ cams, shots, talk }, t) : [insertScene(on[full].i, t)];
+  return [...base, ...on.slice(full + 1).map(({ i, alpha }) => ({ ...insertScene(i, t), over: true, box: i.ins.box, alpha }))];
 }
-const insertScene = (x, t) => ({ cam: { name: x.m.name, fit: true }, file: mediaFile(x.m), t: x.m.kind === 'image' ? 0 : Math.max(0, x.x + t - x.a) % Math.max(0.1, x.m.duration || Infinity) });
+const insertScene = (x, t) => ({ cam: { name: x.m.name, fit: true }, insert: x.ins.id, file: mediaFile(x.m), t: x.m.kind === 'image' ? 0 : Math.max(0, x.x + t - x.a) % Math.max(0.1, x.m.duration || Infinity) });
 function camScene({ cams, shots, talk }, t) {
   if (!cams.length || !inTalk(talk, t)) return [];
   return camsFor(shotAt(shots, t)?.view, cams).map(cam => {
@@ -266,12 +320,16 @@ export const camsFor = (view, cams) => (view === 'grid' ? cams : cams.filter(c =
 // zu hören (jemand spricht weiter, Musik unter dem Gespräch), bleibt das Bild hell. Stumme Spuren zählen dabei nicht.
 const MIN_FADE = 0.25; // kürzere Fades sind nur gegen Knackser
 const loud = new WeakMap(); // Pegel lauter Stellen je Aufnahme, einmal berechnet
+function clipFades(c) {
+  const fi = Math.max(0, +c.fadeIn || 0), fo = Math.max(0, +c.fadeOut || 0), k = fi + fo > c.len ? c.len / (fi + fo) : 1;
+  return { fi: fi * k, fo: fo * k };
+}
 const ramp = (c, t) => Math.max(0, Math.min(1, c.fi ? (t - c.start) / c.fi : 1, c.fo ? (c.start + c.len - t) / c.fo : 1));
 // ends: Ein- und Ausblenden des ganzen Exports in Sekunden. Ergebnis: { dips, gaps } für fadeLevel()
-export function buildFades(edl, sources, total, ends = {}) {
+export function buildFades(edl, sources, total, ends = {}, inserts = []) {
+  const soft = dissolves(inserts);
   const clips = (edl.clips || []).filter(c => edl.tracks[c.lane] && !edl.tracks[c.lane].mute).map(c => {
-    const fi = Math.max(0, +c.fadeIn || 0), fo = Math.max(0, +c.fadeOut || 0), k = fi + fo > c.len ? c.len / (fi + fo) : 1;
-    return { start: c.start, len: c.len, in: c.in, src: c.src, fi: fi * k, fo: fo * k };
+    return { start: c.start, len: c.len, in: c.in, src: c.src, ...clipFades(c) };
   }).sort((x, y) => x.start - y.start);
   const audible = (c, a, b) => {
     const s = sources.get(c.src);
@@ -286,8 +344,8 @@ export function buildFades(edl, sources, total, ends = {}) {
     const len = out ? c.fo : c.fi;
     if (len < MIN_FADE) continue;
     const a = out ? c.start + c.len - len : c.start, b = a + len, parts = [c];
-    let bright = false;
-    for (const o of clips) {
+    let bright = soft.some(l => l.a < b && l.b > a);
+    if (!bright) for (const o of clips) {
       if (o.start >= b) break;
       if (o.start + o.len <= a) continue;
       const x = Math.max(a, o.start), y = Math.min(b, o.start + o.len);
@@ -365,10 +423,15 @@ export function compose(g, W, H, frames, title, level = 1) {
 function layout(g, W, H, all, title) {
   g.fillStyle = '#0b0e15';
   g.fillRect(0, 0, W, H);
-  scene(g, W, H, all.filter(f => !f.box), title);
-  for (const { cam, frame, box } of all) if (box) {
-    if (frame) { const r = boxRect(box, frame, W, H); frame.draw(g, 0, 0, frame.w, frame.h, r.x, r.y, r.w, r.h); }
-    else text(g, cam.name, box.x * W, box.y * H, W * 0.3, H * 0.04);
+  scene(g, W, H, all.filter(f => !f.over), title);
+  for (const { cam, frame, over, box, alpha } of all) if (over) {
+    g.globalAlpha = alpha;
+    if (frame) {
+      const r = boxRect(box || fullBox(), frame, W, H);
+      if (!box) { g.fillStyle = '#0b0e15'; for (const s of [0, 1]) { g.fillRect(s * (r.x + r.w), 0, r.x, H); g.fillRect(0, s * (r.y + r.h), W, r.y); } } // Ränder neben dem Bild
+      frame.draw(g, 0, 0, frame.w, frame.h, r.x, r.y, r.w, r.h);
+    } else text(g, cam.name, (box?.x ?? 0.5) * W, (box?.y ?? 0.5) * H, W * 0.3, H * 0.04);
+    g.globalAlpha = 1;
   }
 }
 function scene(g, W, H, frames, title) {

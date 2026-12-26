@@ -2,7 +2,7 @@
 // Der Ton-Schnitt weiß davon nichts: Das Bild wird immer aus den Ton-Clips abgeleitet (siehe video-core.js).
 import { $, $$, esc, api, toast, fmtTime, fmtBytes, modal, confirmDialog, icon } from './common.js';
 import { t as tr_ } from './i18n.js';
-import { buildCams, talkRanges, inTalk, anchorAt, insertAnchors, resolveInserts, buildShots, shotAt, sceneAt, buildFades, fadeLevel, compose, boxRect, fullBox } from './video-core.js';
+import { buildCams, talkRanges, inTalk, anchorAt, insertAnchors, resolveInserts, layerInserts, cameraLane, buildShots, shotAt, sceneAt, insertLevel, buildFades, fadeLevel, compose, boxRect, fullBox } from './video-core.js';
 
 const FPS = 30;
 const RATE = { std: 6e6, high: 12e6 }; // bei 1080p
@@ -45,9 +45,9 @@ export function setupVideo(ed) {
     dirty = false;
     cams = buildCams(ed.edl, ed.session);
     talk = talkRanges(cams);
-    inserts = resolveInserts(ed.edl, ed.session.media);
+    inserts = layerInserts(ed.edl, resolveInserts(ed.edl, ed.session.media), cams, talk);
     ({ segs, shots } = buildShots(ed.edl, cams, ed.sources, ed.total()));
-    fades = buildFades(ed.edl, ed.sources, ed.total());
+    fades = buildFades(ed.edl, ed.sources, ed.total(), {}, inserts);
     const keep = new Set([...cams.flatMap(c => c.videos.map(v => v.id)), ...inserts.map(i => 'm' + i.m.id)]);
     for (const [key, p] of players) if (!keep.has(key)) { p.el.removeAttribute('src'); p.el.load?.(); players.delete(key); }
     renderViews();
@@ -72,7 +72,11 @@ export function setupVideo(ed) {
   }
 
   // ---------- Perspektive wechseln ----------
-  const cuts = () => ((ed.edl.video = ed.edl.video || { cuts: [] }).cuts);
+  const cuts = () => {
+    const v = ed.edl.video = ed.edl.video || { cuts: [] };
+    if (!v.inserts?.length) v.v = 1; // nichts aus älteren Versionen zu übernehmen
+    return v.cuts;
+  };
   const segAt = t => shotAt(segs, t);
   function add(t, view) { const a = anchorAt(ed.edl, t); if (a) cuts().push({ id: newId(), ...a, view }); }
   // Wechsel auf die Perspektive, die ohnehin schon läuft, sind überflüssig
@@ -124,6 +128,8 @@ export function setupVideo(ed) {
     return p;
   }
   const scene = t => sceneAt({ cams, shots, talk, inserts }, t);
+  // Vorderstes Eingefügtes, das bei t wirklich zu sehen ist
+  const shown = t => { const id = scene(t).findLast(s => s.insert)?.insert; return id && inserts.findLast(i => i.ins.id === id && t >= i.a && t < i.b); };
   function follow(p, target, playing) {
     const el = p.el;
     if (p.failed || p.image) return;
@@ -139,7 +145,7 @@ export function setupVideo(ed) {
   }
   function tick() {
     if (!open) return;
-    if (dirty) refresh();
+    if (dirty) { refresh(); migrate(); if (dirty) refresh(); }
     const t = ed.playhead, now = scene(t);
     const used = new Set();
     // Kameras, die gleich ins Bild kommen, laufen schon mit – so ist der Wechsel ohne Ruckler
@@ -152,7 +158,7 @@ export function setupVideo(ed) {
     }
     for (const [key, p] of players) if (!used.has(key) && !p.image && !p.el.paused) p.el.pause();
     paint(t, now);
-    const seg = segAt(t), shot = shotAt(shots, t), r = range(), ins = inserts.some(i => t >= i.a && t < i.b);
+    const seg = segAt(t), shot = shotAt(shots, t), r = range(), ins = !!now.findLast(s => s.insert);
     cv.classList.toggle('editable', ins && !ed.playing);
     const key = [seg?.view, shot?.view, r ? 1 : 0, ins].join('|');
     if (key !== uiKey) {
@@ -166,15 +172,15 @@ export function setupVideo(ed) {
   function paint(t, now) {
     const h = Math.max(90, cv.clientHeight), H = Math.min(1080, Math.round(h * Math.min(2, devicePixelRatio || 1) / 2) * 2), W = Math.round(H * 16 / 18) * 2;
     let waiting = false;
-    const frames = now.map(({ cam, file, box }) => {
+    const frames = now.map(({ file, ...s }) => {
       const p = file && player(file);
-      if (!p || p.failed) return { cam, box, frame: null };
+      if (!p || p.failed) return { ...s, frame: null };
       if (p.image) {
-        if (!p.el.naturalWidth) { waiting = true; return { cam, box, frame: null }; }
-        return { cam, box, frame: { w: p.el.naturalWidth, h: p.el.naturalHeight, draw: (c, ...a) => c.drawImage(p.el, ...a) } };
+        if (!p.el.naturalWidth) { waiting = true; return { ...s, frame: null }; }
+        return { ...s, frame: { w: p.el.naturalWidth, h: p.el.naturalHeight, draw: (c, ...a) => c.drawImage(p.el, ...a) } };
       }
-      if (p.el.readyState < 2) { waiting = true; return { cam, box, frame: null }; }
-      return { cam, box, frame: { w: p.el.videoWidth, h: p.el.videoHeight, draw: (c, ...a) => c.drawImage(p.el, ...a) } };
+      if (p.el.readyState < 2) { waiting = true; return { ...s, frame: null }; }
+      return { ...s, frame: { w: p.el.videoWidth, h: p.el.videoHeight, draw: (c, ...a) => c.drawImage(p.el, ...a) } };
     });
     if (waiting && cv.width === W && cv.height === H) return; // letztes Bild stehen lassen, bis das neue da ist
     if (cv.width !== W || cv.height !== H) { cv.width = W; cv.height = H; }
@@ -186,7 +192,7 @@ export function setupVideo(ed) {
   let hover = false, dragBox = null;
   // Das oberste eingefügte Bild oder Video an der Abspielposition: { x, f, box, r } in Bildpunkten der Zeichenfläche
   function active(W = cv.width, H = cv.height) {
-    const t = ed.playhead, x = inserts.findLast(i => t >= i.a && t < i.b);
+    const t = ed.playhead, x = shown(t);
     if (!x) return null;
     const p = players.get('m' + x.m.id), f = { w: p?.el.naturalWidth || p?.el.videoWidth || x.m.width, h: p?.el.naturalHeight || p?.el.videoHeight || x.m.height };
     if (!f.w || !f.h) return null;
@@ -280,6 +286,38 @@ export function setupVideo(ed) {
     };
     cv.addEventListener('pointermove', move); cv.addEventListener('pointerup', end); cv.addEventListener('pointercancel', end);
   };
+  // Ebene: Die Spur entscheidet. Eingefügtes ohne eigene Spur merkt sich nur, ob es hinter der Kamera liegt.
+  function moveLayer(s, back) {
+    const { lane } = s, list = ed.edl.laneOrder;
+    if (!lane) return edit(() => { const cur = ed.edl.video.inserts.find(i => i.id === s.ins.id); if (back) cur.back = true; else delete cur.back; });
+    edit(() => laneTo(list, lane, back));
+    ed.changed();
+  }
+  // Spur direkt über die oberste bzw. unter die unterste Kamera-Spur legen
+  function laneTo(list, lane, back) {
+    const ids = cams.map(c => list[c.li]);
+    list.splice(list.indexOf(lane), 1);
+    const at = ids.map(id => list.indexOf(id)).filter(i => i >= 0);
+    list.splice(back ? Math.max(-1, ...at) + 1 : Math.min(list.length, ...at), 0, lane);
+  }
+  // Anteil, der mitten im Gespräch liegt
+  const talking = (a, b) => talk.reduce((n, [x, y]) => n + Math.max(0, Math.min(b, y) - Math.max(a, x)), 0) / Math.max(0.01, b - a);
+  // Vor 1.11 lag Eingefügtes immer vorn. Was über dem Gespräch gedacht war, behält das, seine Spur rückt dafür einmalig nach oben.
+  function migrate() {
+    const v = ed.edl.video;
+    if (!v?.inserts?.length || v.v || !cams.length) return;
+    v.v = 1;
+    // Bilder, die über einer Musik liegen, folgen ihr ab jetzt samt Fades
+    for (const i of inserts) {
+      if (i.ins.sound || i.ins.follow || i.ins.box) continue;
+      const m = musicAt(i.a, i.b);
+      if (!m || covers(m, i.a, i.b) < 0.5 * Math.max(m.len, i.b - i.a) || talking(m.start, m.start + m.len) > 0.5) continue;
+      i.ins.follow = m.src; delete i.ins.from; delete i.ins.to; dirty = true;
+    }
+    const up = new Set(inserts.filter(i => i.behind && i.lane && (i.ins.box || talking(i.a, i.b) > 0.5)).map(i => i.lane));
+    for (const lane of up) laneTo(ed.edl.laneOrder, lane, false);
+    if (up.size) ed.changed(); else ed.touch();
+  }
   const setBox = (ins, box) => edit(() => { const cur = ed.edl.video.inserts.find(i => i.id === ins.id); if (cur) { if (box) cur.box = box; else delete cur.box; } });
   // Klein in der Ecke unten rechts, mit etwas Abstand zum Rand
   function cornerBox(m) {
@@ -315,9 +353,18 @@ export function setupVideo(ed) {
       const a = X(s.a), b = X(s.b);
       if (b < 0 || a > w) continue;
       const xa = Math.max(-4, a), xb = Math.min(w + 4, b);
-      c.fillStyle = '#0b0e15'; c.fillRect(xa, 0, xb - xa, h);
-      c.fillStyle = INSERT; c.globalAlpha = 0.75; c.beginPath(); c.roundRect(xa, 3, Math.max(2, xb - xa), h - 6, 5); c.fill(); c.globalAlpha = 1;
-      if (xb - xa > 40) { c.save(); c.beginPath(); c.rect(xa, 0, xb - xa - 6, h); c.clip(); c.fillStyle = '#1d1503'; c.fillText(s.m.name, Math.max(xa, 0) + 8, h / 2 + 0.5); c.restore(); }
+      // Die Höhe zeigt, wie deutlich es zu sehen ist: schräg = weicher Übergang, nichts = die Kamera liegt davor
+      const T = x => (x + ed.scrollLeft) / ed.pps, y = x => h - 3 - (h - 6) * insertLevel(s, Math.min(s.b, Math.max(s.a, T(x))));
+      const solid = [];
+      for (let x = xa; x < xb; x += 2) if (y(x) < h / 2) solid.push(x);
+      c.save();
+      c.beginPath(); c.roundRect(xa, 3, Math.max(2, xb - xa), h - 6, 5); c.clip();
+      c.beginPath(); c.moveTo(xa, h - 3);
+      for (let x = xa; x < xb; x += 2) c.lineTo(x, y(x));
+      c.lineTo(xb, y(xb - 0.01)); c.lineTo(xb, h - 3); c.closePath();
+      c.fillStyle = '#0b0e15'; c.fill(); c.fillStyle = INSERT; c.globalAlpha = 0.75; c.fill();
+      c.restore();
+      if (solid.length > 20) { c.save(); c.beginPath(); c.rect(xa, 0, solid[solid.length - 1] - xa - 6, h); c.clip(); c.fillStyle = '#1d1503'; c.fillText(s.m.name, Math.max(solid[0], 0) + 8, h / 2 + 0.5); c.restore(); }
     }
     c.fillStyle = '#fff';
     for (const s of segs) if (s.cut) { const x = X(s.a); if (x > -3 && x < w + 3) c.fillRect(Math.round(x) - 1, 1, 2.5, h - 2); }
@@ -327,10 +374,10 @@ export function setupVideo(ed) {
   const edgeAt = t => segs.filter(s => s.cut).map(s => ({ s, d: Math.abs(s.a - t) * ed.pps })).sort((a, b) => a.d - b.d).find(x => x.d < 7)?.s;
   // Eigenes Bild/Video unter dem Zeiger: Kante oder Fläche
   function insertHit(t) {
-    const s = inserts.findLast(i => t > i.a - 5 / ed.pps && t < i.b + 5 / ed.pps);
+    const s = inserts.findLast(i => t > i.a - 5 / ed.pps && t < i.b + 5 / ed.pps && insertLevel(i, Math.max(i.a, Math.min(i.b, t))) > 0.02 || (t >= i.a && t < i.b && i.levels.some(l => t >= l.a && t <= l.b && l.v0 !== l.v1)));
     if (!s) return null;
     const px = Math.min(7, (s.b - s.a) * ed.pps / 4);
-    return { s, part: s.ins.sound ? 'locked' : (t - s.a) * ed.pps < px ? 'a' : (s.b - t) * ed.pps < px ? 'b' : 'move' };
+    return { s, part: s.ins.sound || s.ins.follow ? 'locked' : (t - s.a) * ed.pps < px ? 'a' : (s.b - t) * ed.pps < px ? 'b' : 'move' };
   }
   function insertDown(e, { s, part }) {
     const t0 = timeAt(e), x0 = e.clientX;
@@ -351,7 +398,7 @@ export function setupVideo(ed) {
       dragLine = null;
       if (m.type === 'pointerup') {
         if (!moved) insertMenu(m.clientX, m.clientY, s);
-        else if (part === 'locked') toast(tr_('Dieses Video hängt an seiner Tonspur. Verschiebe oder kürze es dort.'));
+        else if (part === 'locked') toast(tr_(s.ins.sound ? 'Dieses Video hängt an seiner Tonspur. Verschiebe oder kürze es dort.' : 'Dieses Bild folgt seiner Musik. Klick darauf, um es zu lösen.'));
         else { const k = insertAnchors(ed.edl, a, b); if (k) edit(() => Object.assign(s.ins, k)); }
       }
       drawStrip();
@@ -359,18 +406,33 @@ export function setupVideo(ed) {
     sc.addEventListener('pointermove', move); sc.addEventListener('pointerup', end); sc.addEventListener('pointercancel', end);
   }
   function insertMenu(x, y, s) {
+    const music = musicAt(s.a, s.b);
     ed.contextMenu(x, y, [
       { title: `${s.m.name} · ${fmtTime(s.a, true)} – ${fmtTime(s.b, true)}` },
       { label: 'Hierher springen', icon: icon.play, action: () => ed.seek(s.a) },
       { label: 'Ganzes Bild', icon: icon.cam, disabled: !s.ins.box, action: () => setBox(s.ins, null) },
-      { label: 'Klein über der Kamera', icon: icon.cam, action: () => { if (ed.playhead < s.a || ed.playhead >= s.b) ed.seek(s.a); setBox(s.ins, cornerBox(s.m)); } },
+      { label: 'Klein über der Kamera', icon: icon.cam, action: () => { if (ed.playhead < s.a || ed.playhead >= s.b) ed.seek(s.a); setBox(s.ins, cornerBox(s.m)); if (s.behind) moveLayer(s, false); } },
+      { label: s.behind ? 'Vor die Kamera' : 'Hinter die Kamera', icon: icon.back.replace('<svg', `<svg style="transform:rotate(${s.behind ? 90 : -90}deg)"`), action: () => moveLayer(s, !s.behind) },
+      ...(s.ins.follow ? [{ label: 'Von der Musik lösen', icon: icon.wave, action: () => { const k = insertAnchors(ed.edl, s.a, s.b); if (k) edit(() => { delete s.ins.follow; Object.assign(s.ins, k); }); } }] : []),
+      ...(!s.ins.follow && !s.ins.sound && music ? [{ label: 'An die Musik hängen', icon: icon.wave, action: () => edit(() => { s.ins.follow = music.src; delete s.ins.from; delete s.ins.to; }) }] : []),
       ...(s.m.hasAudio && !s.ins.sound ? [{ label: 'Ton des Videos dazunehmen', icon: icon.wave, action: () => withSound(s.ins, s.m, s.a) }] : []),
       '-',
       { label: s.ins.sound ? 'Bild entfernen (Ton bleibt)' : 'Entfernen', icon: icon.trash, danger: true, action: () => edit(() => { ed.edl.video.inserts = ed.edl.video.inserts.filter(i => i !== s.ins); }) },
     ]);
   }
 
+  // Musik-Clip, der den Bereich am meisten überdeckt
+  const covers = (c, a, b) => Math.max(0, Math.min(b, c.start + c.len) - Math.max(a, c.start));
+  const musicAt = (a, b) => ed.edl.clips.filter(c => ed.edl.tracks[c.lane]?.kind === 'extra' && covers(c, a, b) > 0.01).sort((p, q) => covers(q, a, b) - covers(p, a, b))[0];
+
   // ---------- Eigenes Bild oder Video einfügen ----------
+  // Musik, der ein neues Bild folgen soll: der markierte Musik-Clip an der Abspielposition, sonst die Musik in einer Gesprächspause
+  function musicFor(t) {
+    if (range()) return null;
+    const on = ed.edl.clips.filter(c => ed.edl.tracks[c.lane]?.kind === 'extra' && c.start <= t + 0.01 && c.start + c.len > t);
+    const c = on.find(c => ed.selClips.has(c.id)) || (!inTalk(talk, t) && on.sort((p, q) => q.len - p.len)[0]);
+    return c && !(ed.edl.video?.inserts || []).some(i => i.follow === c.src || i.sound === c.src) ? c : null;
+  }
   // Wohin? Auswahl, sonst die Lücke im Gespräch an der Abspielposition (dort läuft meist Musik), sonst ab der Abspielposition
   function target(t, len) {
     const r = range();
@@ -419,10 +481,10 @@ export function setupVideo(ed) {
       id = null;
       ed.session.media = [...(ed.session.media || []), m];
       if (dirty) refresh();
-      const t = at ?? ed.playhead, music = !inTalk(talk, t) && !range() && ed.edl.clips.some(c => ed.edl.tracks[c.lane]?.kind === 'extra' && c.start <= t + 0.01 && c.start + c.len > t);
+      const t = at ?? ed.playhead, tied = musicFor(t), music = tied || (!inTalk(talk, t) && !range() && musicAt(t, t + 0.05));
       const [a, b] = target(t, m.kind === 'image' ? 5 : m.duration);
-      const ins = { id: newId(), media: m.id, ...insertAnchors(ed.edl, a, b) };
-      if (!ins.from) return;
+      const ins = { id: newId(), media: m.id, ...(tied ? { follow: tied.src } : insertAnchors(ed.edl, a, b)) };
+      if (!tied && !ins.from) return;
       const put = () => edit(() => { (ed.edl.video.inserts = ed.edl.video.inserts || []).push(ins); });
       cuts(); // legt edl.video an
       put();
@@ -440,8 +502,12 @@ export function setupVideo(ed) {
       await ed.addSourceClip(t, null, a);
       const cur = (ed.edl.video?.inserts || []).find(i => i.id === ins.id);
       if (!cur) return;
-      cur.sound = t.id; delete cur.from; delete cur.to;
-      refresh(); ed.touch(); ed.redraw();
+      cur.sound = t.id; delete cur.follow; delete cur.from; delete cur.to;
+      refresh();
+      // Mitten im Gespräch soll es zu sehen sein: Spur über die Kameras legen
+      const s = inserts.find(i => i.ins === cur);
+      if (s?.behind && talking(s.a, s.b) > 0.5) { laneTo(ed.edl.laneOrder, s.lane, false); ed.changed(); }
+      ed.touch(); ed.redraw();
     } catch (e) { toast(e.message, { error: true, ms: 9000 }); }
   }
   $('#vidAdd input').onchange = e => { insertFile(e.target.files[0]); e.target.value = ''; };
@@ -526,8 +592,8 @@ export function setupVideo(ed) {
       const edl = JSON.parse(JSON.stringify(ed.edl)); // Stand von jetzt, spätere Schnitte ändern diesen Export nicht mehr
       const plan = { cams: buildCams(edl, ed.session), total, fps: FPS, height: opt.height, width: Math.round(opt.height * 16 / 9 / 2) * 2, bitrate: rate(opt), title: ed.session.name };
       plan.talk = talkRanges(plan.cams);
-      plan.inserts = resolveInserts(edl, ed.session.media);
-      plan.fades = buildFades(edl, ed.sources, total, ed.exportFades); // samt Ein-/Ausblenden aus den Ton-Einstellungen
+      plan.inserts = layerInserts(edl, resolveInserts(edl, ed.session.media), plan.cams, plan.talk);
+      plan.fades = buildFades(edl, ed.sources, total, ed.exportFades, plan.inserts); // samt Ein-/Ausblenden aus den Ton-Einstellungen
       plan.shots = buildShots(edl, plan.cams, ed.sources, total).shots.map(({ a, b, view }) => ({ a, b, view }));
       const { id } = await api(`/api/sessions/${sid}/render`, { method: 'POST', body: { edl } });
       j.id = id;

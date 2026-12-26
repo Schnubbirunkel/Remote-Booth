@@ -262,19 +262,19 @@ async function createHelper(plan, config) {
     const lap = key => { const t = performance.now(); spent[key] += t - mark; mark = t; };
     for (let i = from; i < to; i++) {
       const list = [], samples = [];
-      for (const { cam, file, box } of scenes[i - from]) {
+      for (const { file, ...s } of scenes[i - from]) {
         if (file?.image) {
           const img = await image(file.key);
-          list.push({ cam, box, frame: { w: img.width, h: img.height, draw: (c, ...a) => c.drawImage(img, ...a) } });
+          list.push({ ...s, frame: { w: img.width, h: img.height, draw: (c, ...a) => c.drawImage(img, ...a) } });
           continue;
         }
-        const s = file ? (await readers.get(file.key).next()).value : null;
-        if (s) samples.push(s);
-        list.push({ cam, box, frame: s ? { w: s.displayWidth, h: s.displayHeight, draw: (c, ...a) => s.draw(c, ...a) } : null });
+        const v = file ? (await readers.get(file.key).next()).value : null;
+        if (v) samples.push(v);
+        list.push({ ...s, frame: v ? { w: v.displayWidth, h: v.displayHeight, draw: (c, ...a) => v.draw(c, ...a) } : null });
       }
       lap('read');
       const level = fadeLevel(plan, at(i));
-      let frame = list.length === 1 && samples.length === 1 && !list[0].box && level > 0.998 ? direct(samples[0], list[0].cam.fit) : null;
+      let frame = list.length === 1 && samples.length === 1 && !list[0].over && level > 0.998 ? direct(samples[0], list[0].cam.fit) : null;
       if (!frame) { compose(g, width, height, list, title, level); frame = await drawn(); }
       for (const s of samples) s.close();
       lap('draw');

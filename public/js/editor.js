@@ -110,9 +110,9 @@ async function init() {
   // Bild zur Aufnahme (editor-video.js): liest Clips und Abspielposition, ändert selbst nur edl.video
   videoEd = setupVideo({
     sid,
-    get session() { return session; }, get edl() { return edl; }, get sources() { return sources; }, get sel() { return sel; },
+    get session() { return session; }, get edl() { return edl; }, get sources() { return sources; }, get sel() { return sel; }, get selClips() { return selClips; },
     get playhead() { return playhead; }, get playing() { return playing; }, get pps() { return pps; }, get scrollLeft() { return Math.round(scroller.scrollLeft); },
-    total: editTotal, redraw: draw, snapshot, touch, seek, contextMenu, startExport, exportTarget, showList, addSourceClip, clientId: myClient,
+    total: editTotal, redraw: draw, snapshot, touch, seek, contextMenu, startExport, exportTarget, showList, changed, addSourceClip, clientId: myClient,
     onWheel,
     get exportFades() { return { fadeIn: expPrefs.fadeIn, fadeOut: expPrefs.fadeOut }; },
   });
@@ -289,7 +289,7 @@ function renderHeads() {
     const g = e.group && edl.groups?.[e.group];
     h.innerHTML = `
       <button class="cstrip" data-a="color" title="Spurfarbe ändern"></button>
-      <div class="row" style="gap:6px"><div class="nm grow" title="${esc(tr.name)} – Doppelklick zum Umbenennen" translate="no">${esc(tr.name)}</div>
+      <div class="row" style="gap:6px"><div class="nm grow" title="${esc(tr.name)} – Doppelklick zum Umbenennen, ziehen zum Verschieben" translate="no">${esc(tr.name)}</div>
         <button class="ms fxb ${fxActive(e.fx) && !e.fxOff ? 'on' : ''} ${e.fxOff && fxActive(e.fx) ? 'byp' : ''}" data-a="fx" title="Effekte: Gate, EQ, Kompressor, Limiter">FX</button>
         <button class="ms env ${e.envShow ? 'on' : ''} ${(e.env || []).length ? 'has' : ''}" data-a="env" title="Lautstärke-Hüllkurve zeigen/bearbeiten (H)">H</button>
         <button class="ms m ${e.mute ? 'on' : ''}" data-a="m" title="Spur stumm">M</button>
@@ -311,7 +311,8 @@ function renderHeads() {
     $('[data-a=color]', h).onclick = ev => { const r = ev.target.getBoundingClientRect(); colorMenu(r.right + 6, r.top, tr); };
     $('.nm', h).ondblclick = () => renameTrack(tr);
     h.classList.toggle('selected', selTracks.has(tr.id));
-    h.addEventListener('click', ev => { if (!ev.target.closest('button, input, a, select, label')) selectTrack(tr, ev); });
+    h.addEventListener('pointerdown', ev => headDrag(ev, tr));
+    h.addEventListener('click', ev => { if (!headDragged && !ev.target.closest('button, input, a, select, label')) selectTrack(tr, ev); });
     heads.appendChild(h);
   }
 }
@@ -2697,6 +2698,49 @@ async function newEmptyLane(after) {
   toast('Leere Spur angelegt – Clips hineinziehen oder per Rechtsklick Audio einfügen');
 }
 
+// Spuren am Spurkopf mit der Maus umsortieren (am Touchscreen über das Menü). Markierte Spuren wandern gemeinsam.
+let headDragged = false; // unterdrückt den Klick nach dem Ziehen
+function headDrag(ev, tr) {
+  if (ev.button !== 0 || ev.pointerType === 'touch' || ev.target.closest('button, input, a, select, label')) return;
+  const heads = $$('#heads .head'), wrap = $('#tlWrap'), y0 = ev.clientY;
+  const ids = selTracks.has(tr.id) ? edl.laneOrder.filter(id => selTracks.has(id)) : [tr.id];
+  let to = null, y = y0, timer = null;
+  const mark = () => {
+    const rects = heads.map(h => h.getBoundingClientRect());
+    to = rects.filter(r => y > r.top + r.height / 2).length;
+    heads.forEach((h, i) => { h.classList.toggle('drop-before', i === to); h.classList.toggle('drop-after', to === heads.length && i === to - 1); });
+  };
+  const scroll = () => {
+    const r = wrap.getBoundingClientRect(), d = y < r.top + 50 ? -8 : y > r.bottom - 30 ? 8 : 0;
+    if (d) { wrap.scrollTop += d; mark(); }
+  };
+  const move = m => {
+    y = m.clientY;
+    if (to == null) {
+      if (Math.abs(y - y0) < 5) return;
+      for (const h of heads) h.classList.toggle('dragging', ids.includes(h.dataset.tid));
+      timer = setInterval(scroll, 30);
+      document.body.style.cursor = 'grabbing';
+    }
+    mark();
+  };
+  const end = m => {
+    removeEventListener('pointermove', move); removeEventListener('pointerup', end); removeEventListener('pointercancel', end);
+    clearInterval(timer);
+    document.body.style.cursor = '';
+    for (const h of heads) h.classList.remove('dragging', 'drop-before', 'drop-after');
+    if (to == null) return;
+    headDragged = true; setTimeout(() => { headDragged = false; });
+    if (m.type !== 'pointerup') return;
+    const old = edl.laneOrder, next = old.slice(to).find(id => !ids.includes(id)), order = old.filter(id => !ids.includes(id));
+    order.splice(next ? order.indexOf(next) : order.length, 0, ...ids);
+    if (order.every((id, i) => id === old[i])) return;
+    snapshot();
+    edl.laneOrder = order;
+    changed();
+  };
+  addEventListener('pointermove', move); addEventListener('pointerup', end); addEventListener('pointercancel', end);
+}
 function moveLane(tr, d) {
   const i = edl.laneOrder.indexOf(tr.id), j = i + d;
   if (i < 0 || j < 0 || j >= edl.laneOrder.length) return;

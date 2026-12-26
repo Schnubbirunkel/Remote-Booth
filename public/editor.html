@@ -106,7 +106,10 @@
     .ctx hr { border: 0; border-top: 1px solid var(--line); margin: 4px 2px; }
     .ctx .ttl { padding: 6px 10px 4px; font-size: 11.5px; color: var(--muted); font-weight: 600; }
     .heads .ruler-sp .addtrack { margin-left: auto; width: 22px; height: 22px; border-radius: 6px; border: 1px solid var(--line-2); background: var(--panel-2); color: var(--text); cursor: pointer; font: 700 14px var(--font); display: grid; place-items: center; padding: 0; }
-    .head { cursor: default; transition: background .12s; }
+    .head { cursor: grab; user-select: none; transition: background .12s; }
+    .head.dragging { opacity: .45; }
+    .head.drop-before { box-shadow: inset 0 3px 0 var(--accent); }
+    .head.drop-after { box-shadow: inset 0 -3px 0 var(--accent); }
     .head.selected { background: linear-gradient(90deg, rgba(127,178,255,.20), rgba(127,178,255,.08)); box-shadow: inset 0 0 0 1px rgba(127,178,255,.45); }
     .head.selected .nm { color: #dbe8ff; }
     #exportBtn.busy { background: linear-gradient(90deg, #2468e5 var(--p, 0%), #22365f var(--p, 0%)); border-color: rgba(127, 178, 255, .5); min-width: 150px; justify-content: center; }
