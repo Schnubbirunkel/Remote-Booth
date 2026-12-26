@@ -162,7 +162,7 @@ export function sceneAt({ cams, shots, talk, inserts }, t) {
   const base = full < 0 ? camScene({ cams, shots, talk }, t) : [insertScene(on[full], t)];
   return [...base, ...on.slice(full + 1).map(i => ({ ...insertScene(i, t), box: i.ins.box, insert: i }))];
 }
-const insertScene = (x, t) => ({ cam: { name: x.m.name }, file: mediaFile(x.m), t: x.m.kind === 'image' ? 0 : Math.max(0, x.x + t - x.a) % Math.max(0.1, x.m.duration || Infinity) });
+const insertScene = (x, t) => ({ cam: { name: x.m.name, fit: true }, file: mediaFile(x.m), t: x.m.kind === 'image' ? 0 : Math.max(0, x.x + t - x.a) % Math.max(0.1, x.m.duration || Infinity) });
 function camScene({ cams, shots, talk }, t) {
   if (!cams.length || !inTalk(talk, t)) return [];
   return camsFor(shotAt(shots, t)?.view, cams).map(cam => {
@@ -346,9 +346,10 @@ export function boxRect(box, f, W, H) {
   return { x: box.x * W - w / 2, y: box.y * H - h / 2, w, h };
 }
 const ratio = (f, W, H) => { const a = W / f.w, b = H / f.h; return Math.max(a, b) / Math.min(a, b); };
-export const fills = (f, W, H) => ratio(f, W, H) < 1.35;
+// Kameras dürfen etwas beschnitten werden, Eingefügtes (fit) behält sein Seitenverhältnis
+export const fills = (f, W, H, fit = false) => ratio(f, W, H) < (fit ? 1.01 : 1.35);
 // Das ganze Bild, ausgedrückt als box (Ausgangspunkt beim Verschieben)
-export const fullBox = (f, W, H) => ({ x: 0.5, y: 0.5, s: fills(f, W, H) ? ratio(f, W, H) : 1 });
+export const fullBox = () => ({ x: 0.5, y: 0.5, s: 1 });
 // Ausschnitt der Quelle, der die Fläche W × H ganz füllt
 export function coverRect(f, W, H) {
   const k = Math.max(W / f.w, H / f.h), w = W / k, h = H / k;
@@ -389,7 +390,7 @@ function tile(g, cam, f, x, y, w, h, single) {
   }
   const kw = w / f.w, kh = h / f.h;
   // Kacheln füllen; allein im Bild nur bei ähnlichem Seitenverhältnis beschneiden (Hochkant-Kameras bleiben ganz sichtbar)
-  if (!single || fills(f, w, h)) {
+  if (!single || fills(f, w, h, cam.fit)) {
     const c = coverRect(f, w, h);
     f.draw(g, c.x, c.y, c.w, c.h, x, y, w, h);
   } else {

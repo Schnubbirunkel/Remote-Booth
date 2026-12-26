@@ -190,7 +190,7 @@ export function setupVideo(ed) {
     if (!x) return null;
     const p = players.get('m' + x.m.id), f = { w: p?.el.naturalWidth || p?.el.videoWidth || x.m.width, h: p?.el.naturalHeight || p?.el.videoHeight || x.m.height };
     if (!f.w || !f.h) return null;
-    const box = x.ins.box || fullBox(f, W, H);
+    const box = x.ins.box || fullBox();
     return { x, f, box, r: boxRect(box, f, W, H) };
   }
   // Ecken, auch wenn das Bild über den Rand hinausragt, immer greifbar
@@ -203,6 +203,12 @@ export function setupVideo(ed) {
     if (!a) return;
     const k = H / Math.max(1, cv.clientHeight), c = corners(a, W, H);
     g.save();
+    if (dragBox) { // Hilfslinien, sobald es genau mittig sitzt
+      g.strokeStyle = GRID; g.lineWidth = 1.5 * k; g.beginPath();
+      if (a.box.x === 0.5) { g.moveTo(W / 2, 0); g.lineTo(W / 2, H); }
+      if (a.box.y === 0.5) { g.moveTo(0, H / 2); g.lineTo(W, H / 2); }
+      g.stroke();
+    }
     g.strokeStyle = INSERT; g.lineWidth = 1.5 * k; g.shadowColor = 'rgba(0,0,0,.6)'; g.shadowBlur = 3 * k;
     g.strokeRect(c[0].x, c[0].y, c[2].x - c[0].x, c[2].y - c[0].y);
     g.fillStyle = '#fff';
@@ -235,20 +241,25 @@ export function setupVideo(ed) {
     e.preventDefault();
     cv.setPointerCapture(e.pointerId);
     const { a: { x: { ins }, f, box, r }, p: p0, corner } = hit, before = ins.box, W = cv.width, H = cv.height, x0 = e.clientX, y0 = e.clientY;
-    const snap = 8 / p0.k, round = v => Math.round(v * 10000) / 10000;
+    const snap = 12 / p0.k, round = v => Math.round(v * 10000) / 10000;
     let moved = false;
     const move = m => {
       if (!moved && Math.hypot(m.clientX - x0, m.clientY - y0) < 3) return;
       moved = true; dragBox = true;
       const p = pointAt(m);
+      const free = m.ctrlKey || m.metaKey; // mit Strg ohne Einrasten
       let { x, y, s } = box;
       if (corner) {
         // Die gegenüberliegende Ecke bleibt stehen
         const ox = corner.sx < 0 ? r.x + r.w : r.x, oy = corner.sy < 0 ? r.y + r.h : r.y, dx = corner.sx * r.w, dy = corner.sy * r.h;
-        const k = Math.max(0.1 / s, Math.min(5 / s, ((p.x - p0.x + dx) * dx + (p.y - p0.y + dy) * dy) / (dx * dx + dy * dy)));
+        let k = ((p.x - p0.x + dx) * dx + (p.y - p0.y + dy) * dy) / (dx * dx + dy * dy);
+        // Einrasten, wenn eine gezogene Kante den Bildrand erreicht oder die Mitte auf der Bildmitte liegt. Wer weiterzieht, kommt darüber hinaus.
+        const near = [[(corner.sx < 0 ? 0 : W) - ox, dx], [(corner.sy < 0 ? 0 : H) - oy, dy], [W - 2 * ox, dx], [H - 2 * oy, dy]]
+          .map(([want, size]) => ({ k: want / size, d: Math.abs(want - size * k) })).filter(c => c.k > 0 && c.d < snap).sort((q, w) => q.d - w.d)[0];
+        if (near && !free) k = near.k;
+        k = Math.max(0.1 / s, Math.min(5 / s, k));
         s *= k; x = (ox + dx * k / 2) / W; y = (oy + dy * k / 2) / H;
       } else {
-        const free = m.ctrlKey || m.metaKey;
         const fit = (pos, size, full) => { // an Rand und Mitte einrasten
           const hits = [0, full - size, (full - size) / 2].map(v => ({ v, d: Math.abs(v - pos) })).sort((q, w) => q.d - w.d)[0];
           return !free && hits.d < snap ? hits.v : pos;

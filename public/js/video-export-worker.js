@@ -210,8 +210,8 @@ async function createHelper(plan, config) {
   });
   encoder.configure(config);
   // Füllt eine einzelne Kamera das Bild, geht es ohne Umweg über die Zeichenfläche in den Encoder (mehrfach schneller)
-  function direct(s) {
-    if (!color || s.rotation || s.flip || !fills({ w: s.displayWidth, h: s.displayHeight }, width, height)) return null;
+  function direct(s, fit) {
+    if (!color || s.rotation || s.flip || !fills({ w: s.displayWidth, h: s.displayHeight }, width, height, fit)) return null;
     const src = s.toVideoFrame(), v = src.visibleRect;
     try {
       if (!sameColor(src.colorSpace, color)) return null;
@@ -274,7 +274,7 @@ async function createHelper(plan, config) {
       }
       lap('read');
       const level = fadeLevel(plan, at(i));
-      let frame = list.length === 1 && samples.length === 1 && !list[0].box && level > 0.998 ? direct(samples[0]) : null;
+      let frame = list.length === 1 && samples.length === 1 && !list[0].box && level > 0.998 ? direct(samples[0], list[0].cam.fit) : null;
       if (!frame) { compose(g, width, height, list, title, level); frame = await drawn(); }
       for (const s of samples) s.close();
       lap('draw');
