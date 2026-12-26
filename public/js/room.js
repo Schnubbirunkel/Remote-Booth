@@ -21,6 +21,7 @@ let ws = null, wsReady = false, wsRetry = 0, leaving = false;
 let clockOffset = 0, bestRtt = Infinity;
 const peers = new Map(); // clientId -> Peer
 let rec = null, recSession = null;
+let countdown = null; // läuft gerade der Countdown vor der Aufnahme: { endsAt, timer }
 const uploader = new Uploader();
 // Optionale Videoaufnahme: Einstellung gilt für den ganzen Raum und wird vom Host festgelegt
 const videoUploader = new Uploader({ kind: 'video', gentle: () => !!rec });
@@ -370,6 +371,7 @@ function connectWs() {
   ws.onopen = () => { wsReady = true; wsRetry = 0; $('#connBadge').classList.add('hidden'); syncClock(); };
   ws.onclose = e => {
     wsReady = false;
+    endCountdown();
     if (leaving) return;
     if (e.code === 4001) { toast('Der Raum ist voll.', { error: true, ms: 8000 }); return; }
     if (e.code === 4000) { toast('Dieser Raum wurde in einem anderen Tab geöffnet.', { error: true, ms: 8000 }); return; }
@@ -407,6 +409,7 @@ async function onWsMessage(m) {
       if (m.video && (!recSession || m.recording)) setRoomVideo(m.video);
       sendStatus();
       // Aufnahme-Zustand abgleichen (z. B. nach Verbindungsabbruch)
+      if (m.countdown && !recSession) startCountdown(m.countdown); else endCountdown();
       if (m.recording) onRecStart(m.recording);
       else if (recSession) wsSend({ type: 'rec-resume', sessionId: recSession.sessionId });
       renderPeople();
@@ -436,6 +439,8 @@ async function onWsMessage(m) {
     }
     case 'signal': peers.get(m.from)?.onSignal(m.data); break;
     case 'chat': addChat(m); break;
+    case 'rec-countdown': startCountdown(m); break;
+    case 'rec-cancel': endCountdown(); if (m.by) toast(m.by === myName ? 'Countdown abgebrochen' : `Countdown abgebrochen von ${m.by}`); break;
     case 'rec-start': onRecStart(m); break;
     case 'rec-stop': if (recSession && m.sessionId === recSession.sessionId) { toast(`Aufnahme beendet${m.by ? ' von ' + m.by : ''}`); stopLocal(); } break;
     case 'room-video': setRoomVideo(m.video, true); break;
@@ -1182,11 +1187,43 @@ function onRecClick() {
       if (!ok) return;
       if (!wsSend({ type: 'rec-stop', sessionId: recSession?.sessionId })) stopLocal();
     });
+  } else if (countdown) {
+    wsSend({ type: 'rec-cancel' });
   } else {
     if (!wsSend({ type: 'rec-start' })) toast('Keine Verbindung zum Server.', { error: true });
     $('#recBtn').disabled = true;
-    setTimeout(() => ($('#recBtn').disabled = false), 1500);
+    setTimeout(() => ($('#recBtn').disabled = false), 700); // Doppelklick soll den Countdown nicht gleich wieder abbrechen
   }
+}
+
+// Countdown für alle im Raum. Die letzte Zahl bleibt stehen, bis das eigene Mikrofon wirklich aufnimmt.
+function startCountdown({ left, by }) {
+  endCountdown();
+  const c = countdown = { endsAt: performance.now() + left };
+  const box = $('#countdown'), num = $('b', box);
+  num.textContent = '';
+  $('span', box).textContent = by && by !== myName ? `${by} startet die Aufnahme` : 'Aufnahme startet';
+  const tick = () => {
+    const rest = c.endsAt - performance.now();
+    const n = String(Math.max(1, Math.ceil(rest / 1000)));
+    if (num.textContent !== n) {
+      num.textContent = n;
+      num.classList.remove('pop'); void num.offsetWidth; num.classList.add('pop');
+    }
+    // Bleibt das Startsignal aus, soll der Countdown nicht hängen bleiben
+    if (rest < -3000) return endCountdown();
+    c.timer = setTimeout(tick, 50);
+  };
+  tick();
+  box.classList.remove('hidden');
+  renderRecBtn();
+}
+function endCountdown() {
+  if (!countdown) return;
+  clearTimeout(countdown.timer);
+  countdown = null;
+  $('#countdown').classList.add('hidden');
+  renderRecBtn();
 }
 
 async function onRecStart(info) {
@@ -1210,12 +1247,14 @@ async function onRecStart(info) {
   r.addEventListener('warn', e => toast(e.detail, { error: true, ms: 6000 }));
   try {
     await r.start();
+    endCountdown();
     if (rec !== r) return; // inzwischen schon wieder beendet
     toast(info.by && info.by !== myName ? `Aufnahme gestartet von ${info.by}` : 'Aufnahme läuft');
     if (info.video?.on && prefs.vrecMe && info.by !== myName) toast(vrecBlocked() ? 'Dein Gerät hat keinen Hardware-Encoder für Video – von dir wird nur der Ton aufgenommen.' : 'Deine Kamera wird mit aufgenommen.', { ms: 6000 });
     syncVideoRec();
   } catch (e) {
     console.error(e);
+    endCountdown();
     if (rec !== r) return;
     toast('Aufnahme konnte nicht starten: ' + e.message, { error: true, ms: 10000 });
     rec = null;
@@ -1227,6 +1266,7 @@ async function stopLocal() {
   const r = rec;
   rec = null;
   recSession = null;
+  endCountdown();
   renderRecBtn();
   stopVrec();
   if (!r) return;
@@ -1390,8 +1430,8 @@ function renderRecBtn() {
   const b = $('#recBtn');
   const on = !!recSession;
   b.classList.toggle('recording', on);
-  b.innerHTML = on ? `${icon.stop}<span class="lbl">Stoppen</span>` : `${icon.rec}<span class="lbl">Aufnehmen</span>`;
-  b.title = on ? 'Aufnahme stoppen' : 'Aufnahme starten';
+  b.innerHTML = on ? `${icon.stop}<span class="lbl">Stoppen</span>` : countdown ? `${icon.x}<span class="lbl">Abbrechen</span>` : `${icon.rec}<span class="lbl">Aufnehmen</span>`;
+  b.title = on ? 'Aufnahme stoppen' : countdown ? 'Countdown abbrechen' : 'Aufnahme starten';
   $('#recBadge').classList.toggle('hidden', !on);
   $('#floatRec').classList.toggle('hidden', !on);
   document.body.classList.toggle('is-rec', on);

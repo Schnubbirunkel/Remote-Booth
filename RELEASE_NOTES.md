@@ -1,9 +1,9 @@
-## Remote Booth 1.8.4
+## Remote Booth 1.9.0
 
-**Docker image:** `ghcr.io/schnubbirunkel/remote-booth:1.8.4` (amd64, arm64)
+**Docker image:** `ghcr.io/schnubbirunkel/remote-booth:1.9.0` (amd64, arm64)
 
-### Warnung bei Mikrofonausfall / Microphone loss warning
-- **Fällt ein Mikrofon aus, sehen es alle im Raum.** Die betroffene Person bekommt einen dauerhaften Hinweis, die anderen sehen ihn auf deren Kachel und bei laufender Aufnahme zusätzlich als Meldung. Kurze Aussetzer unter 2 Sekunden lösen nichts aus.
-  **If a microphone is lost, everyone in the room sees it.** The person affected gets a permanent notice, the others see it on their tile and, while recording, as a message too. Short dropouts under 2 seconds are ignored.
-- **Zwischen zwei Aufnahmen verbindet sich das Mikrofon von selbst neu**, sobald es wieder da ist. In einer laufenden Aufnahme geht das nicht, dafür die Aufnahme beenden und neu starten.
-  **Between recordings the microphone reconnects by itself** once it is available again. This is not possible during a recording, so stop it and start again.
+### Countdown vor der Aufnahme / Countdown before recording
+- **Nach dem Klick auf „Aufnehmen“ läuft bei allen im Raum ein Countdown von 3 Sekunden**, erst dann startet die Aufnahme. Der Countdown selbst ist nicht in der Aufnahme.
+  **After clicking “Record”, everyone in the room sees a 3-second countdown**, only then does the recording start. The countdown itself is not part of the recording.
+- **Während des Countdowns wird der Aufnahmeknopf zu „Abbrechen“**, bei allen im Raum. Ein Abbruch hinterlässt keine leere Aufnahme.
+  **During the countdown the record button turns into “Cancel”** for everyone in the room. Cancelling leaves no empty recording behind.

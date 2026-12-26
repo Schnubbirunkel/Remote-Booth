@@ -112,6 +112,22 @@ body.room { overflow: hidden; }
 .tile:hover .rz.se::after { opacity: 1; }
 .tile .conn { position: absolute; inset: auto 0 50% 0; text-align: center; color: var(--muted); font-size: 13px; transform: translateY(50%); pointer-events: none; }
 
+/* ---- Countdown vor der Aufnahme: liegt über den Kacheln, ohne Weichzeichner (flackert über Video) ---- */
+#countdown {
+  position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 60; pointer-events: none;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; width: 220px; height: 220px; padding: 18px;
+  border-radius: 48px; background: rgba(18, 24, 35, .86); border: 1px solid var(--line-2); box-shadow: var(--edge), var(--shadow);
+}
+#countdown.hidden { display: none; }
+#countdown b { font-size: 112px; line-height: 1; font-weight: 700; font-variant-numeric: tabular-nums; }
+#countdown b.pop { animation: count-pop .35s ease-out; }
+#countdown span { max-width: 100%; font-size: 13.5px; line-height: 1.3; text-align: center; color: var(--muted); overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+@keyframes count-pop { from { transform: scale(1.3); opacity: 0; } }
+@media (max-height: 500px) {
+  #countdown { width: 160px; height: 160px; border-radius: 36px; padding: 12px; }
+  #countdown b { font-size: 76px; }
+}
+
 /* ---- Steuerleiste: schwebt mittig unter dem Bild ---- */
 #dock {
   grid-column: 1 / -1; justify-self: center; align-self: center; display: flex; align-items: center; gap: 8px; padding: 9px;

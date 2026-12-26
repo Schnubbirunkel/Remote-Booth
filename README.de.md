@@ -90,7 +90,7 @@ Zum Testen im Heimnetz ohne HTTPS: in Chrome `chrome://flags/#unsafely-treat-ins
 
 1. **Übersicht**: Raum anlegen und Einladungslink kopieren. Nur der Host braucht das Passwort, Gäste nur den Link.
 2. **Vorraum**: Name, Mikrofon und Kamera wählen. Unter **Einstellungen** liegen Audiofilter, Bildqualität, Sicherung und Sprache. Empfehlung: **Kopfhörer**, Echounterdrückung an, Rauschfilter und Auto-Pegel aus.
-3. **Aufnahme starten**: Ein Klick startet die Aufnahme bei allen. Jede Kachel zeigt „REC“ und den Upload-Status.
+3. **Aufnahme starten**: Nach einem Klick läuft bei allen ein Countdown von 3 Sekunden, dann startet die Aufnahme. Ein zweiter Klick bricht den Countdown ab. Jede Kachel zeigt „REC“ und den Upload-Status.
 4. **Stoppen**: Restliche Daten werden hochgeladen („Auf Server gesichert ✓“). Unter **Backups** in der Seitenleiste lässt sich die eigene Spur jederzeit herunterladen.
 5. **Bearbeiten** öffnet den Editor. Dort zeigt `?` alle Tastenkürzel.
 

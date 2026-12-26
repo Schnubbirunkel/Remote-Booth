@@ -101,7 +101,7 @@ For a quick test in your home network without HTTPS: open `chrome://flags/#unsaf
 
 1. **Dashboard**: create a room and copy the invite link. Only the host needs the password; guests only need the link.
 2. **Lobby**: choose name, microphone and camera. **Settings** below the join button holds audio filters, picture quality, backups and language. Recommended: **headphones**, echo cancellation on, noise suppression and auto gain off.
-3. **Start recording**: one click starts the recording for everyone. Each tile shows “REC” and the upload status.
+3. **Start recording**: one click starts a 3-second countdown for everyone, then the recording begins. A second click cancels the countdown. Each tile shows “REC” and the upload status.
 4. **Stop**: remaining data is uploaded (“Saved on server ✓”). Under **Backups** in the sidebar you can download your own track at any time.
 5. **Edit** opens the editor. Press `?` there for all keyboard shortcuts.
 

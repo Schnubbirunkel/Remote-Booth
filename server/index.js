@@ -1327,6 +1327,39 @@ function stopRecording(roomId, room, by) {
   room.recording = null;
 }
 
+// Countdown vor der Aufnahme: läuft für alle im Raum gleichzeitig. Die Aufnahme wird erst danach angelegt,
+// ein Abbruch hinterlässt also keine leere Aufnahme.
+const COUNTDOWN_MS = 3000;
+const countdownInfo = room => (room.countdown ? { left: Math.max(0, room.countdown.at - Date.now()), by: room.countdown.by } : null);
+
+function clearCountdown(room) {
+  clearTimeout(room.countdown?.timer);
+  room.countdown = null;
+}
+
+function startCountdown(r, room, by) {
+  const timer = setTimeout(() => {
+    room.countdown = null;
+    try { startRecording(r, room, by); } catch (e) {
+      console.error('Recording could not be started:', e);
+      broadcast(room, { type: 'rec-cancel' });
+      broadcast(room, { type: 'error', message: e.message });
+    }
+  }, COUNTDOWN_MS);
+  room.countdown = { at: Date.now() + COUNTDOWN_MS, by, timer };
+  broadcast(room, { type: 'rec-countdown', ...countdownInfo(room) });
+}
+
+function startRecording(r, room, by) {
+  if (room.recording) return;
+  const s = store.createSession(r);
+  const rv = roomVideoNow(store.getRoom(r.id) || r);
+  s.video = rv.on ? rv : null;
+  store.saveSession(s);
+  room.recording = { sessionId: s.id, startAt: s.startAt, by, video: s.video };
+  broadcast(room, { type: 'rec-start', ...room.recording });
+}
+
 server.on('upgrade', (req, socket, head) => {
   socket.on('error', () => { /* Verbindung schon während des Aufbaus weg */ });
   const url = parseUrl(req);
@@ -1354,7 +1387,7 @@ function onConnection(ws, r, url) {
   ws.send(JSON.stringify({
     type: 'welcome', you: clientId, room: { id: r.id, name: r.name },
     peers: [...room.clients].filter(([id]) => id !== clientId).map(([id, c]) => ({ clientId: id, name: c.name, status: c.status })),
-    recording: room.recording, serverTime: Date.now(), history: room.history || [], video: roomVideoNow(store.getRoom(r.id) || r),
+    recording: room.recording, countdown: countdownInfo(room), serverTime: Date.now(), history: room.history || [], video: roomVideoNow(store.getRoom(r.id) || r),
   }));
   broadcast(room, { type: 'peer-joined', clientId, name }, clientId);
 
@@ -1392,16 +1425,16 @@ function onConnection(ws, r, url) {
         broadcast(room, out);
         break;
       }
-      case 'rec-start': {
-        if (room.recording) { ws.send(JSON.stringify({ type: 'rec-start', ...room.recording })); break; }
-        const s = store.createSession(r);
-        const rv = roomVideoNow(store.getRoom(r.id) || r);
-        s.video = rv.on ? rv : null;
-        store.saveSession(s);
-        room.recording = { sessionId: s.id, startAt: s.startAt, by: name, video: s.video };
-        broadcast(room, { type: 'rec-start', ...room.recording });
+      case 'rec-start':
+        if (room.recording) ws.send(JSON.stringify({ type: 'rec-start', ...room.recording }));
+        else if (room.countdown) ws.send(JSON.stringify({ type: 'rec-countdown', ...countdownInfo(room) }));
+        else startCountdown(r, room, name);
         break;
-      }
+      case 'rec-cancel':
+        if (!room.countdown) break;
+        clearCountdown(room);
+        broadcast(room, { type: 'rec-cancel', by: name });
+        break;
       case 'rec-stop':
         if (room.recording) stopRecording(r.id, room, name);
         else if (msg.sessionId) ws.send(JSON.stringify({ type: 'rec-stop', sessionId: msg.sessionId, by: name }));
@@ -1412,6 +1445,7 @@ function onConnection(ws, r, url) {
         if (room.recording) {
           if (room.recording.sessionId !== msg.sessionId) ws.send(JSON.stringify({ type: 'rec-start', ...room.recording }));
         } else if (s && s.roomId === r.id && !s.stoppedAt) {
+          clearCountdown(room);
           room.recording = { sessionId: s.id, startAt: s.startAt, by: name, video: s.video || null };
           if (s.video) videoOnAt.set(r.id, Date.now());
           broadcast(room, { type: 'rec-start', ...room.recording });
@@ -1438,6 +1472,7 @@ function onConnection(ws, r, url) {
     room.clients.delete(clientId);
     broadcast(room, { type: 'peer-left', clientId });
     if (room.clients.size === 0) {
+      clearCountdown(room);
       if (videoOnAt.has(r.id)) videoOnAt.set(r.id, Date.now());
       // Leerer Raum: laufende Aufnahme nach 2 Minuten automatisch beenden, Videoaufnahme wieder aus
       room.emptyTimer = setTimeout(() => {
