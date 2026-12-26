@@ -1,1 +1,1 @@
-ghcr.io/schnubbirunkel/remote-booth:1.11.0 sha256:d96741a282a4463d616cb2ed793af8b95956f2775d5a71356b14a226ad3e5565
+ghcr.io/schnubbirunkel/remote-booth:1.11.1 sha256:50a20a2f49fa460075e1de43d8793b088e3de8e7c81a1cc0638046b0acf85df4
